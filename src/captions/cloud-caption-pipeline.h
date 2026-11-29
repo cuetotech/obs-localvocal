@@ -25,6 +25,8 @@ public:
 		Publish publish;
 		Context context;
 		bool final = true;
+		// Empty identity disables grouping; callers must identify the actual destination and language pair.
+		std::string grouping_key;
 	};
 	struct Completion {
 		uint64_t sequence;
@@ -36,6 +38,7 @@ public:
 		uint64_t submitted = 0, translated = 0, cached = 0, failed = 0, expired = 0,
 			 rejected = 0, archive_overflow = 0;
 		size_t pending = 0, ready = 0;
+		uint64_t grouped = 0; // Additional finalized entries displayed in a shared page.
 	};
 
 	CloudCaptionPipeline()
@@ -89,6 +92,7 @@ public:
 		std::lock_guard<std::mutex> lock(mutex_);
 		if (stopping_ || pending_.size() >= options_.capacity) {
 			++stats_.rejected;
+			++group_barrier_; // Never merge across a rejected submission.
 			return false;
 		}
 		// Only pending partials are coalesced. Never discard a final as a duplicate phrase.
@@ -101,7 +105,7 @@ public:
 			}
 		}
 		pending_.push_back(
-			{++next_sequence_, generation_, Clock::now(), std::move(request)});
+			{++next_sequence_, generation_, Clock::now(), std::move(request), group_barrier_});
 		++stats_.submitted;
 		cv_.notify_all();
 		return true;
@@ -130,12 +134,16 @@ private:
 		uint64_t sequence, generation;
 		Clock::time_point submitted;
 		Request request;
+		uint64_t group_barrier;
 	};
 	struct Ready {
 		uint64_t generation;
 		Clock::time_point submitted;
 		std::vector<std::string> pages;
 		Publish publish;
+		uint64_t sequence, group_barrier;
+		bool final;
+		std::string grouping_key, original;
 	};
 	void invalidate_locked()
 	{
@@ -221,7 +229,9 @@ private:
 						     ? caption_pages(result, options.line_chars)
 						     : std::vector<std::string>{result};
 				ready_.push_back({work.generation, work.submitted, std::move(pages),
-						  std::move(work.request.publish)});
+						  std::move(work.request.publish), work.sequence, work.group_barrier,
+						  work.request.final, std::move(work.request.grouping_key),
+						  std::move(result)});
 			}
 			cv_.notify_all();
 		}
@@ -236,6 +246,33 @@ private:
 			auto ready = std::move(ready_.front());
 			ready_.pop_front();
 			const auto options = options_;
+			// Only merge entries already ready at this scheduling opportunity.
+			// Never wait for a network result, cross a reset/destination/language
+			// boundary, skip an intervening sequence, or revive expired speech.
+			if (options.readable && options.adaptive_grouping && ready.final &&
+			    !ready.grouping_key.empty() && ready.pages.size() == 1 &&
+			    ready.generation == generation_ && Clock::now() - ready.submitted < options.max_age) {
+				for (size_t count = 1; count < kMaxCaptionGroupSegments && !ready_.empty();
+				     ++count) {
+					const auto &next = ready_.front();
+					if (!next.final || next.generation != ready.generation ||
+					    next.group_barrier != ready.group_barrier ||
+					    next.sequence != ready.sequence + 1 ||
+					    next.grouping_key != ready.grouping_key ||
+					    next.pages.size() != 1 ||
+					    Clock::now() - next.submitted >= options.max_age)
+						break;
+					std::string joined, page;
+					if (!try_group_caption(ready.original, next.original, options, joined, page))
+						break;
+					ready.original = std::move(joined);
+					ready.pages.front() = std::move(page);
+					ready.sequence = next.sequence;
+					ready.submitted = std::min(ready.submitted, next.submitted);
+					ready_.pop_front();
+					++stats_.grouped;
+				}
+			}
 			for (const auto &page : ready.pages) {
 				if (stopping_ || ready.generation != generation_)
 					break;
@@ -274,7 +311,7 @@ private:
 	mutable std::mutex mutex_;
 	std::condition_variable cv_;
 	bool stopping_ = false;
-	uint64_t generation_ = 0, next_sequence_ = 0;
+	uint64_t generation_ = 0, next_sequence_ = 0, group_barrier_ = 0;
 	Cancel cancel_ = std::make_shared<std::atomic<bool>>(false);
 	CaptionOptions options_;
 	Stats stats_;

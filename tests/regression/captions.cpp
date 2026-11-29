@@ -92,6 +92,62 @@ int main()
 			check(without_space(rebuilt) == without_space(text),
 			      "preserve words and Unicode bytes");
 		}
+		{
+			localvocal::CaptionOptions grouped;
+			grouped.readable = true;
+			grouped.adaptive_grouping = true;
+			grouped.line_chars = 46;
+			grouped.chars_per_second = 17;
+			grouped.min_dwell = 1500ms;
+			grouped.max_dwell = 6000ms;
+			std::string joined, page;
+			check(localvocal::try_group_caption("Amen.", "Hallelujah!", grouped, joined, page),
+			      "short finalized translations share one readable page");
+			check(joined == "Amen. Hallelujah!" && without_space(page) == without_space(joined),
+			      "grouping preserves source output order and all non-space bytes");
+			check(!localvocal::try_group_caption(std::string(90, 'x'), "long next text", grouped,
+							    joined, page),
+			      "no grouping beyond two-line limit");
+			grouped.max_dwell = 1500ms;
+			check(!localvocal::try_group_caption("12345678901234567890", "12345678901234567890",
+							    grouped, joined, page),
+			      "no shortening grouped reading dwell using max clamp");
+			grouped.max_dwell = 6000ms;
+			grouped.adaptive_grouping = false;
+			check(!localvocal::try_group_caption("Amen.", "Hallelujah!", grouped, joined, page),
+			      "grouping can be disabled");
+		}
+		{
+			Screen screen;
+			Pipeline p;
+			localvocal::CaptionOptions opts;
+			opts.readable = true;
+			opts.adaptive_grouping = true;
+			opts.line_chars = 46;
+			opts.chars_per_second = 25;
+			opts.min_dwell = 400ms;
+			opts.max_dwell = 800ms;
+			p.configure(opts);
+			auto first = request(1, screen, "first");
+			first.grouping_key = "same";
+			check(p.submit(std::move(first)), "submit visible caption");
+			eventually([&] { return screen.count() == 1; });
+			auto second = request(2, screen, "A");
+			auto third = request(3, screen, "B");
+			auto fourth = request(4, screen, "C");
+			auto fifth = request(5, screen, "D");
+			second.grouping_key = third.grouping_key = fourth.grouping_key = fifth.grouping_key = "same";
+			check(p.submit(std::move(second)) && p.submit(std::move(third)) &&
+			      p.submit(std::move(fourth)) && p.submit(std::move(fifth)), "queue four finals");
+			eventually([&] { return screen.count() == 3; });
+			{
+				std::lock_guard<std::mutex> lock(screen.mutex);
+				check(screen.shown[0].first == "first" && screen.shown[1].first == "A B C" &&
+				      screen.shown[2].first == "D", "group at most three in order, no mid-page changes");
+			}
+			check(p.stats().grouped == 2 && p.take_completed().size() == 5,
+			      "grouping count and separate per-request archive");
+		}
 		check(!localvocal::backend_requires_reload(0, 0, false, false),
 		      "unchanged backend");
 		check(localvocal::backend_requires_reload(-1, 0, false, false), "CPU to CUDA");

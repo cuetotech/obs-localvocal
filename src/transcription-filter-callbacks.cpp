@@ -141,6 +141,9 @@ void send_sentence_to_cloud_translation_async(const std::string &sentence,
 	request.cache_key = cloud_cache_key(config, source_language, target_language, sentence);
 	request.context = {result, possible_end_ts, output};
 	request.final = result.result == DETECTION_RESULT_SPEECH;
+	// The weak handle identifies the actual OBS destination, even if its name is reused.
+	request.grouping_key = std::to_string(reinterpret_cast<std::uintptr_t>(weak.get())) +
+		"\n" + source_language + "\n" + target_language;
 	request.translate = [config, sentence, target_language,
 			     source_language](auto cancelled, long remaining_ms) mutable {
 		config.cancelled = std::move(cancelled);
@@ -414,6 +417,9 @@ void drain_cloud_captions(transcription_filter_data *gf)
 			static_cast<unsigned long long>(stats.rejected),
 			static_cast<unsigned long long>(stats.archive_overflow), stats.pending,
 			stats.ready);
+	if (stats.grouped != prior.grouped)
+		obs_log(LOG_INFO, "Cloud caption grouping: additional_segments=%llu",
+			static_cast<unsigned long long>(stats.grouped));
 	gf->cloud_reported_stats = stats;
 }
 

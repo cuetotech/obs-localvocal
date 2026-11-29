@@ -640,6 +640,8 @@ void transcription_filter_update(void *data, obs_data_t *s)
 		gf->openai_context_source_language.clear();
 		gf->sermon_mode = obs_data_get_bool(s, "sermon_mode");
 		gf->cloud_caption_options.readable = gf->sermon_mode;
+		gf->cloud_caption_options.adaptive_grouping =
+			obs_data_get_bool(s, "english_adaptive_grouping");
 		gf->cloud_caption_options.line_chars = static_cast<size_t>(
 			std::clamp<long long>(obs_data_get_int(s, "english_line_chars"), 24, 60));
 		gf->cloud_caption_options.chars_per_second = static_cast<unsigned>(

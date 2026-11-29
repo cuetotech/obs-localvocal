@@ -14,6 +14,7 @@ struct CaptionOptions {
 	std::chrono::milliseconds max_dwell{6000};
 	std::chrono::milliseconds max_age{10000};
 	size_t capacity = 8;
+	bool adaptive_grouping = false;
 };
 
 inline size_t visible_characters(const std::string &text)
@@ -73,6 +74,39 @@ inline std::chrono::milliseconds caption_dwell(const std::string &page,
 		std::max(1u, options.chars_per_second));
 	return std::max(options.min_dwell,
 			std::min(std::max(options.min_dwell, options.max_dwell), reading));
+}
+
+// Backlog-only grouping never delays a ready caption to collect more speech.
+constexpr size_t kMaxCaptionGroupSegments = 3;
+constexpr std::chrono::milliseconds kMinCaptionGroupingGain{200};
+
+// Reflow original translated text, not truncated pages. Require both original
+// entries and the joined result to fit one two-line page. Never rely on a
+// max-dwell clamp to squeeze a longer grouped page past the configured CPS.
+inline bool try_group_caption(const std::string &first, const std::string &second,
+			      const CaptionOptions &options, std::string &joined,
+			      std::string &page)
+{
+	if (!options.readable || !options.adaptive_grouping)
+		return false;
+	const auto a = caption_pages(first, options.line_chars);
+	const auto b = caption_pages(second, options.line_chars);
+	if (a.size() != 1 || b.size() != 1)
+		return false;
+	const auto combined = first + " " + second;
+	const auto pages = caption_pages(combined, options.line_chars);
+	if (pages.size() != 1)
+		return false;
+	const auto cps = std::max(1u, options.chars_per_second);
+	const auto reading = std::chrono::milliseconds(
+		(visible_characters(pages.front()) * 1000 + cps - 1) / cps);
+	if (reading > options.max_dwell ||
+	    caption_dwell(a.front(), options) + caption_dwell(b.front(), options) -
+		    caption_dwell(pages.front(), options) < kMinCaptionGroupingGain)
+		return false;
+	joined = combined;
+	page = pages.front();
+	return true;
 }
 
 inline bool backend_requires_reload(int old_device, int new_device, bool old_flash, bool new_flash)

@@ -848,10 +848,24 @@ void add_sermon_caption_properties(obs_properties_t *ppts, transcription_filter_
 					      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	obs_property_list_add_int(preset, "Custom settings", 0);
 	obs_property_list_add_int(preset, "Apply RTX 4070 + Google recommendations", 1);
+	obs_property_list_add_int(preset, "Apply November adaptive captions (keep provider and model)", 2);
 	obs_property_set_modified_callback2(
 		preset,
 		[](void *data, obs_properties_t *, obs_property_t *, obs_data_t *settings) {
-			if (obs_data_get_int(settings, "sermon_preset") != 1)
+			const auto choice = obs_data_get_int(settings, "sermon_preset");
+			if (choice == 2) {
+				// Presentation-only preset: no changes to ASR, credentials, provider or routing.
+				obs_data_set_bool(settings, "sermon_mode", true);
+				obs_data_set_bool(settings, "english_adaptive_grouping", true);
+				obs_data_set_int(settings, "english_line_chars", 46);
+				obs_data_set_int(settings, "english_reading_cps", 17);
+				obs_data_set_int(settings, "english_min_dwell", 1500);
+				obs_data_set_int(settings, "english_max_dwell", 6000);
+				obs_data_set_int(settings, "english_max_age", 10000);
+				obs_data_set_int(settings, "sermon_preset", 0);
+				return true;
+			}
+			if (choice != 1)
 				return false;
 			auto filter = static_cast<transcription_filter_data *>(data);
 			obs_data_set_bool(settings, "sermon_mode", true);
@@ -892,6 +906,8 @@ void add_sermon_caption_properties(obs_properties_t *ppts, transcription_filter_
 		OBS_TEXT_INFO);
 	obs_properties_add_bool(group, "sermon_mode",
 				"Readable cloud captions + bounded continuous speech");
+	obs_properties_add_bool(group, "english_adaptive_grouping",
+				"Adaptive grouping (ready final captions only; no added wait)");
 	obs_properties_add_int_slider(group, "english_line_chars",
 				      "English characters per line (two lines)", 24, 60, 1);
 	obs_properties_add_int_slider(group, "english_reading_cps",
@@ -1002,9 +1018,10 @@ void transcription_filter_defaults(obs_data_t *s)
 	// Opt-in sermon preset. Existing installations retain their chosen recognition settings.
 	obs_data_set_default_int(s, "sermon_preset", 0);
 	obs_data_set_default_bool(s, "sermon_mode", false);
-	obs_data_set_default_int(s, "english_line_chars", 42);
-	obs_data_set_default_int(s, "english_reading_cps", 16);
-	obs_data_set_default_int(s, "english_min_dwell", 3000);
+	obs_data_set_default_bool(s, "english_adaptive_grouping", true);
+	obs_data_set_default_int(s, "english_line_chars", 46);
+	obs_data_set_default_int(s, "english_reading_cps", 17);
+	obs_data_set_default_int(s, "english_min_dwell", 1500);
 	obs_data_set_default_int(s, "english_max_dwell", 6000);
 	obs_data_set_default_int(s, "english_max_age", 10000);
 
