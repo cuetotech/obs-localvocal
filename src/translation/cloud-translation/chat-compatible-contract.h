@@ -1,4 +1,5 @@
 #pragma once
+#include <cctype>
 #include "ITranslator.h"
 #include "openai-request.h"
 #include <nlohmann/json.hpp>

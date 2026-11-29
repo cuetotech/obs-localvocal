@@ -36,6 +36,7 @@
 #include "translation/language_codes.h"
 #include "translation/cloud-translation/cloud-credentials.h"
 #include "translation/cloud-translation/openai-request.h"
+#include "translation/cloud-translation/chat-compatible-config.h"
 #include "translation/translation-utils.h"
 #include "translation/translation.h"
 #include "translation/translation-includes.h"
@@ -704,6 +705,41 @@ void transcription_filter_update(void *data, obs_data_t *s)
 		gf->translate_cloud_config.body = obs_data_get_string(s, "translate_cloud_body");
 		gf->translate_cloud_config.response_json_path =
 			obs_data_get_string(s, "translate_cloud_response_json_path");
+		if (gf->translate_cloud_config.provider == "compatible") {
+			auto &config = gf->translate_cloud_config;
+			// Never use the legacy, Google or OpenAI key/model on this path.
+			config.access_key.clear();
+			config.endpoint.clear();
+			config.model.clear();
+			config.chat_reasoning_effort.clear();
+			config.chat_token_field.clear();
+			config.chat_token_limit = 0;
+			config.openai_usage.reset();
+			config.openai_store_response = false;
+			config.openai_session_limit_usd = 0.0;
+			config.openai_reasoning_effort = "auto";
+			gf->openai_context_sentences = static_cast<int>(std::clamp<long long>(
+				obs_data_get_int(s, "translate_cloud_chat_context"), 0, 3));
+			config.openai_sermon_context_card = localvocal::bounded_sermon_context_card(
+				obs_data_get_string(s, "translate_cloud_chat_sermon_card"));
+			const auto catalog = localvocal::read_chat_catalog();
+			const auto *profile = localvocal::find_chat_profile(
+				catalog, obs_data_get_string(s, "translate_cloud_chat_profile"));
+			if (profile) {
+				const auto *model = localvocal::find_chat_model(*profile, s);
+				if (model) {
+					config.endpoint = profile->endpoint;
+					config.model = model->id;
+					config.access_key = obs_data_get_string(
+						s, localvocal::chat_key_setting(*profile).c_str());
+					config.chat_reasoning_effort = model->reasoning;
+					config.chat_token_field = model->token_field;
+					config.chat_token_limit = model->token_limit;
+				}
+			}
+			if (config.model.empty())
+				obs_log(LOG_WARNING, "Compatible profile/model invalid; no fallback provider selected");
+		}
 	}
 
 	int new_backend_device = (int)obs_data_get_int(s, "backend_device");

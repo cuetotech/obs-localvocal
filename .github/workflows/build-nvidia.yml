@@ -3,13 +3,14 @@ name: LocalVocal Windows NVIDIA - tested translation fixes
 on:
   workflow_dispatch:
   push:
-    branches: [build/nvidia-translation-20261023, feat/rtx4070-sermon-captions, feat/openai-responses-contextual-sermons, diagnostics/cuda-backend-loader-20261111, feat/openai-sermon-card-storage-model-20261115, feat/offline-model-library-20261119]
+    branches: [build/nvidia-translation-20261023, feat/rtx4070-sermon-captions, feat/openai-responses-contextual-sermons, diagnostics/cuda-backend-loader-20261111, feat/openai-sermon-card-storage-model-20261115, feat/offline-model-library-20261119, feat/adaptive-captions-gemini-20261129]
     paths:
       - '.github/workflows/build-nvidia.yml'
       - '.github/scripts/**'
       - 'src/**'
       - 'tests/regression/**'
       - 'tests/download-qt/**'
+      - 'tests/responses/**'
       - 'cmake/**'
       - 'CMakeLists.txt'
       - 'CMakePresets.json'
@@ -95,6 +96,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Responses parser compile failed' }
           & ./build_x64/tests/responses/RelWithDebInfo/localvocal_openai_response_tests.exe
           if ($LASTEXITCODE -ne 0) { throw 'Responses parser fixture tests failed' }
+          cmake --build build_x64 --config RelWithDebInfo --target localvocal_chat_compatible_tests
+          if ($LASTEXITCODE -ne 0) { throw 'Compatible parser compile failed' }
+          & ./build_x64/tests/responses/RelWithDebInfo/localvocal_chat_compatible_tests.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Compatible parser fixture tests failed' }
 
       - name: Test real Qt and curl download worker against local HTTP fixtures
         run: |

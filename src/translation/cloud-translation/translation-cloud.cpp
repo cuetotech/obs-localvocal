@@ -10,6 +10,7 @@
 #include "papago.h"
 #include "claude.h"
 #include "openai.h"
+#include "chat-compatible.h"
 #include "custom-api.h"
 
 #include "plugin-support.h"
@@ -36,6 +37,8 @@ std::unique_ptr<ITranslator> createTranslator(const CloudTranslatorConfig &confi
 			config.model.empty() ? "claude-3-sonnet-20240229" : config.model);
 	} else if (config.provider == "openai") {
 		return std::make_unique<OpenAITranslator>(config);
+	} else if (config.provider == "compatible") {
+		return std::make_unique<ChatCompatibleTranslator>(config);
 	} else if (config.provider == "api") {
 		return std::make_unique<CustomApiTranslator>(config.endpoint, config.body,
 							     config.response_json_path);

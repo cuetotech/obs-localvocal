@@ -9,5 +9,6 @@ target_sources(
           ${CMAKE_SOURCE_DIR}/src/translation/cloud-translation/deepl.cpp
           ${CMAKE_SOURCE_DIR}/src/translation/cloud-translation/google-cloud.cpp
           ${CMAKE_SOURCE_DIR}/src/translation/cloud-translation/openai.cpp
+          ${CMAKE_SOURCE_DIR}/src/translation/cloud-translation/chat-compatible.cpp
           ${CMAKE_SOURCE_DIR}/src/translation/cloud-translation/papago.cpp
           ${CMAKE_SOURCE_DIR}/src/translation/cloud-translation/translation-cloud.cpp)

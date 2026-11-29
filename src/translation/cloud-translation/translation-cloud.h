@@ -32,6 +32,8 @@ struct CloudTranslatorConfig {
 	std::string openai_reasoning_effort = "none"; // "auto" omits the parameter.
 	double openai_session_limit_usd = 0.0; // 0 disables local spending threshold.
 	std::shared_ptr<OpenAIUsageTracker> openai_usage;
+	std::string chat_reasoning_effort, chat_token_field;
+	int chat_token_limit = 0;
 };
 
 inline std::string cloud_cache_key(const CloudTranslatorConfig &config, const std::string &source,
@@ -46,6 +48,11 @@ inline std::string cloud_cache_key(const CloudTranslatorConfig &config, const st
 		     config.openai_store_response ? "stored-v1" : "private-v1",
 		     source, target, text})
 		key += std::to_string(value.size()) + ":" + value;
+	if (config.provider == "compatible") {
+		for (const auto &value : {config.chat_reasoning_effort, config.chat_token_field,
+					 std::to_string(config.chat_token_limit)})
+			key += std::to_string(value.size()) + ":" + value;
+	}
 	return key; // In-memory identity only. Never log this value (it includes credentials).
 }
 

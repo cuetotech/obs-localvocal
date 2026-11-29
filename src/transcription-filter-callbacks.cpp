@@ -111,7 +111,7 @@ void send_sentence_to_cloud_translation_async(const std::string &sentence,
 	auto config = gf->translate_cloud_config;
 	const auto target_language = gf->translate_cloud_target_language;
 	const auto source_language = result.language;
-	if (config.provider == "openai") {
+	if (config.provider == "openai" || config.provider == "compatible") {
 		if (result.result != DETECTION_RESULT_SPEECH)
 			return; // Finalized utterances only; never pollute discourse with partials.
 		if (gf->openai_context_sentences > 0) {

@@ -18,6 +18,7 @@
 #include "translation/language-config.h"
 #include "ui/language-library-dialog.h"
 #include "translation/cloud-translation/openai-model-config.h"
+#include "translation/cloud-translation/chat-compatible-config.h"
 #include "ui/filter-replace-dialog.h"
 #include "ui/filter-replace-utils.h"
 
@@ -54,6 +55,52 @@ bool translation_options_callback(obs_properties_t *props, obs_property_t *prope
 	return true;
 }
 
+// Walk the actual property tree so stale catalog entries never leave a key visible.
+static void set_chat_visibility(obs_properties_t *props, bool visible,
+				const localvocal::ChatProfile *profile)
+{
+	if (!props)
+		return;
+	for (auto *p = obs_properties_first(props); p;) {
+		if (obs_property_get_type(p) == OBS_PROPERTY_GROUP) {
+			set_chat_visibility(obs_property_group_content(p), visible, profile);
+		} else {
+			const std::string name = obs_property_name(p);
+			if (name.rfind("translate_cloud_chat_", 0) == 0) {
+				const bool specific = name.rfind("translate_cloud_chat_model_", 0) == 0 ||
+					name.rfind("translate_cloud_chat_key_", 0) == 0 ||
+					name.rfind("translate_cloud_chat_endpoint_", 0) == 0;
+				const bool belongs = profile &&
+					(name == localvocal::chat_model_setting(*profile) ||
+					 name == localvocal::chat_key_setting(*profile) ||
+					 name == localvocal::chat_endpoint_setting(*profile));
+				obs_property_set_visible(p, visible && (!specific || belongs));
+			}
+		}
+		if (!obs_property_next(&p))
+			break;
+	}
+}
+
+static void update_chat_visibility(obs_properties_t *props, obs_data_t *s)
+{
+	const bool visible = obs_data_get_bool(s, "translate_cloud") &&
+		std::string(obs_data_get_string(s, "translate_cloud_provider")) == "compatible";
+	if (!visible) {
+		set_chat_visibility(props, false, nullptr);
+		return;
+	}
+	const auto catalog = localvocal::read_chat_catalog();
+	set_chat_visibility(props, true, localvocal::find_chat_profile(
+		catalog, obs_data_get_string(s, "translate_cloud_chat_profile")));
+}
+
+static bool chat_profile_changed(obs_properties_t *props, obs_property_t *, obs_data_t *s)
+{
+	update_chat_visibility(props, s);
+	return true;
+}
+
 bool translation_cloud_provider_selection_callback(obs_properties_t *props, obs_property_t *p,
 						   obs_data_t *s)
 {
@@ -76,7 +123,8 @@ bool translation_cloud_provider_selection_callback(obs_properties_t *props, obs_
 	obs_property_set_visible(obs_properties_get(props, "translate_cloud_openai_api_key"),
 				 openai);
 	obs_property_set_visible(obs_properties_get(props, "translate_cloud_api_key"),
-				 !google && !openai && strcmp(provider, "api") != 0);
+				 !google && !openai && strcmp(provider, "api") != 0 &&
+				 strcmp(provider, "compatible") != 0);
 	obs_property_set_visible(obs_properties_get(props, "translate_cloud_deepl_free"),
 				 strcmp(provider, "deepl") == 0);
 	// show the secret key input for the papago provider only
@@ -93,6 +141,7 @@ bool translation_cloud_provider_selection_callback(obs_properties_t *props, obs_
 	// show the response json path input for the custom provider only
 	obs_property_set_visible(obs_properties_get(props, "translate_cloud_response_json_path"),
 				 strcmp(provider, "api") == 0);
+	update_chat_visibility(props, s);
 	return true;
 }
 
@@ -119,6 +168,8 @@ bool translation_cloud_options_callback(obs_properties_t *props, obs_property_t 
 	}
 	if (translate_enabled) {
 		translation_cloud_provider_selection_callback(props, NULL, settings);
+	} else {
+		update_chat_visibility(props, settings);
 	}
 	return true;
 }
@@ -357,6 +408,8 @@ void add_translation_cloud_group_properties(obs_properties_t *ppts)
 				     "deepl");
 	obs_property_list_add_string(prop_translate_cloud_provider, MT_("OpenAI-Translate"),
 				     "openai");
+	obs_property_list_add_string(prop_translate_cloud_provider, "OpenAI-Compatible (Chat Completions)",
+				     "compatible");
 	obs_property_list_add_string(prop_translate_cloud_provider, MT_("Claude-Translate"),
 				     "claude");
 	obs_property_list_add_string(prop_translate_cloud_provider, MT_("API-Translate"), "api");
@@ -419,6 +472,44 @@ void add_translation_cloud_group_properties(obs_properties_t *ppts)
 	obs_properties_add_float_slider(translation_cloud_group,
 		"translate_cloud_openai_budget_usd",
 		"OpenAI estimated session limit (USD; 0 = unlimited)", 0.0, 40.0, 0.5);
+
+	// Independent catalog and per-endpoint masked credentials. No network lookup.
+	const auto chat_catalog = localvocal::read_chat_catalog();
+	auto *chat_profile = obs_properties_add_list(
+		translation_cloud_group, "translate_cloud_chat_profile", "Compatible provider profile",
+		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_set_modified_callback(chat_profile, chat_profile_changed);
+	const std::string chat_help = chat_catalog.error.empty() ?
+		"Edit profiles and model IDs in " + chat_catalog.path + " then reopen Filters and Apply." :
+		chat_catalog.error + ". File: " + chat_catalog.path;
+	obs_properties_add_text(translation_cloud_group, "translate_cloud_chat_catalog_info",
+				chat_help.c_str(), OBS_TEXT_INFO);
+	for (const auto &profile : chat_catalog.profiles) {
+		obs_property_list_add_string(chat_profile, profile.label.c_str(), profile.id.c_str());
+		obs_properties_add_text(translation_cloud_group,
+			localvocal::chat_endpoint_setting(profile).c_str(), profile.endpoint.c_str(), OBS_TEXT_INFO);
+		auto *model = obs_properties_add_list(translation_cloud_group,
+			localvocal::chat_model_setting(profile).c_str(), "Compatible model",
+			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		for (const auto &choice : profile.models)
+			obs_property_list_add_string(model, choice.label.c_str(), choice.id.c_str());
+		obs_properties_add_text(translation_cloud_group,
+			localvocal::chat_key_setting(profile).c_str(),
+			"Profile API key (separate; not encrypted in OBS)", OBS_TEXT_PASSWORD);
+	}
+	auto *chat_context = obs_properties_add_list(
+		translation_cloud_group, "translate_cloud_chat_context",
+		"Previous finalized source-language segments", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(chat_context, "Disabled", 0);
+	obs_property_list_add_int(chat_context, "Previous 1 segment", 1);
+	obs_property_list_add_int(chat_context, "Previous 2 segments", 2);
+	obs_property_list_add_int(chat_context, "Previous 3 segments", 3);
+	obs_properties_add_text(translation_cloud_group, "translate_cloud_chat_sermon_card",
+				"Today's sermon context card (reference only)", OBS_TEXT_MULTILINE);
+	obs_properties_add_text(translation_cloud_group, "translate_cloud_chat_privacy_info",
+		"Cloud text is sent to the selected endpoint; provider retention and billing apply. "
+		"OpenAI Responses storage and budget settings do not apply to this provider.",
+		OBS_TEXT_INFO);
 
 	// add target language selection
 	obs_property_t *prop_tgt = obs_properties_add_list(
@@ -1031,6 +1122,9 @@ void transcription_filter_defaults(obs_data_t *s)
 	obs_data_set_default_bool(s, "translate_cloud_credentials_migrated", false);
 	obs_data_set_default_string(s, "translate_cloud_google_api_key", "");
 	obs_data_set_default_string(s, "translate_cloud_openai_api_key", "");
+	obs_data_set_default_string(s, "translate_cloud_chat_profile", "gemini");
+	obs_data_set_default_int(s, "translate_cloud_chat_context", 3);
+	obs_data_set_default_string(s, "translate_cloud_chat_sermon_card", "");
 	obs_data_set_default_string(s, "translate_cloud_openai_model", "gpt-6-luna");
 	obs_data_set_default_int(s, "translate_cloud_openai_context", 0);
 	obs_data_set_default_string(s, "translate_cloud_openai_sermon_context_card", "");
