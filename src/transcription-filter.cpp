@@ -637,6 +637,10 @@ void transcription_filter_update(void *data, obs_data_t *s)
 	{
 		std::lock_guard<std::mutex> cloud_lock(gf->cloud_mutex);
 		gf->cloud_pipeline.reset();
+		gf->cloud_audit.reset();
+		if (obs_data_get_bool(s, "cloud_audit_enabled"))
+			gf->cloud_audit = localvocal::acquire_caption_audit(static_cast<unsigned>(
+				std::clamp<long long>(obs_data_get_int(s, "cloud_audit_retention_days"), 1, 90)));
 		gf->openai_speech_context.clear();
 		gf->openai_context_source_language.clear();
 		gf->sermon_mode = obs_data_get_bool(s, "sermon_mode");
@@ -714,6 +718,7 @@ void transcription_filter_update(void *data, obs_data_t *s)
 			config.chat_reasoning_effort.clear();
 			config.chat_token_field.clear();
 			config.chat_token_limit = 0;
+			config.chat_profile_id.clear();
 			config.openai_usage.reset();
 			config.openai_store_response = false;
 			config.openai_session_limit_usd = 0.0;
@@ -729,6 +734,7 @@ void transcription_filter_update(void *data, obs_data_t *s)
 				const auto *model = localvocal::find_chat_model(*profile, s);
 				if (model) {
 					config.endpoint = profile->endpoint;
+					config.chat_profile_id = profile->id;
 					config.model = model->id;
 					config.access_key = obs_data_get_string(
 						s, localvocal::chat_key_setting(*profile).c_str());

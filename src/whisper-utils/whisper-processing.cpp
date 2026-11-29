@@ -361,6 +361,7 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 
 	const auto generation = gf->caption_generation.load();
 	auto inference_start_ts = now_ms();
+	const auto audit_inference_start = std::chrono::steady_clock::now();
 
 	struct DetectionResultWithText inference_result =
 		run_whisper_inference(gf, pcm32f_data, pcm32f_size_with_silence, start_offset_ms,
@@ -371,6 +372,11 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 		static_cast<unsigned long long>(inference_end_ts - inference_start_ts),
 		static_cast<unsigned long long>(end_offset_ms - start_offset_ms),
 		vad_state != VAD_STATE_PARTIAL);
+	inference_result.audit_asr_inference_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now() - audit_inference_start).count();
+	// Sample-derived duration avoids invalid/underflowed stream timestamp offsets.
+	inference_result.audit_asr_audio_ms = static_cast<int64_t>(
+		pcm32f_size * 1000ULL / WHISPER_SAMPLE_RATE);
 	set_text_callback(inference_start_ts, gf, inference_result, generation);
 
 	if (gf->enable_audio_chunks_callback && vad_state != VAD_STATE_PARTIAL) {

@@ -27,6 +27,7 @@
 #include "translation/cloud-translation/translation-cloud.h"
 #include "translation/cloud-translation/sermon-context.h"
 #include "captions/cloud-caption-pipeline.h"
+#include "captions/caption-audit-obs.h"
 #include "model-utils/download-safety.h"
 
 #define MAX_PREPROC_CHANNELS 10
@@ -201,6 +202,8 @@ struct transcription_filter_data {
 	std::string last_text_for_cloud_translation;
 	std::string last_text_cloud_translation;
 	std::mutex cloud_mutex;
+	uint64_t audit_filter_instance = localvocal::next_caption_audit_filter_id();
+	std::shared_ptr<localvocal::CaptionAuditSink> cloud_audit;
 	localvocal::CloudCaptionPipeline<CloudCaptionContext> cloud_pipeline;
 	localvocal::CaptionOptions cloud_caption_options;
 	localvocal::CloudCaptionPipeline<CloudCaptionContext>::Stats cloud_reported_stats;

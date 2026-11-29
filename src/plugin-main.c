@@ -30,6 +30,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 
 extern struct obs_source_info transcription_filter_info;
 extern void load_packet_callback_functions();
+extern void localvocal_shutdown_caption_audit(void);
 
 bool obs_module_load(void)
 {
@@ -43,5 +44,6 @@ bool obs_module_load(void)
 void obs_module_unload(void)
 {
 	localvocal_unregister_translation_hotkeys();
+	localvocal_shutdown_caption_audit();
 	obs_log(LOG_INFO, "plugin unloaded");
 }

@@ -144,20 +144,79 @@ void send_sentence_to_cloud_translation_async(const std::string &sentence,
 	// The weak handle identifies the actual OBS destination, even if its name is reused.
 	request.grouping_key = std::to_string(reinterpret_cast<std::uintptr_t>(weak.get())) +
 		"\n" + source_language + "\n" + target_language;
+	if (gf->cloud_audit && request.final) {
+		try {
+			auto source = std::make_shared<localvocal::CaptionAuditSource>();
+			source->filter_instance = gf->audit_filter_instance;
+			source->provider = localvocal::audit_bounded_text(config.provider, 64, source->truncated);
+			if (config.provider == "openai" || config.provider == "compatible" || config.provider == "claude")
+				source->model = localvocal::audit_bounded_text(config.model, 200, source->truncated);
+			if (config.provider == "compatible")
+				source->profile = localvocal::audit_bounded_text(config.chat_profile_id, 64, source->truncated);
+			source->source_language = localvocal::audit_bounded_text(source_language, 64, source->truncated);
+			source->target_language = localvocal::audit_bounded_text(target_language, 64, source->truncated);
+			source->destination = localvocal::audit_bounded_text(output, 256, source->truncated);
+			source->whisper_text = localvocal::audit_bounded_text(result.text,
+				localvocal::kAuditTextBytes, source->truncated);
+			source->source_text = localvocal::audit_bounded_text(sentence,
+				localvocal::kAuditTextBytes, source->truncated);
+			source->asr_inference_ms = result.audit_asr_inference_ms;
+			source->asr_audio_ms = result.audit_asr_audio_ms;
+			const auto &o = gf->cloud_caption_options;
+			source->readable = o.readable;
+			source->grouping = o.adaptive_grouping;
+			source->line_chars = o.line_chars;
+			source->cps = o.chars_per_second;
+			source->min_dwell_ms = o.min_dwell.count();
+			source->max_dwell_ms = o.max_dwell.count();
+			source->max_age_ms = o.max_age.count();
+			config.audit_usage = std::make_shared<localvocal::CaptionAuditUsage>();
+			request.publish_ack = std::make_shared<std::atomic<bool>>(false);
+			request.audit = {gf->cloud_audit, std::move(source), config.audit_usage};
+		} catch (...) {
+			gf->cloud_audit->note_drop();
+			config.audit_usage.reset();
+			request.publish_ack.reset();
+		}
+	}
 	request.translate = [config, sentence, target_language,
 			     source_language](auto cancelled, long remaining_ms) mutable {
 		config.cancelled = std::move(cancelled);
 		config.timeout_ms = std::min(5000L, remaining_ms);
-		return translate_cloud(config, sentence, target_language, source_language);
+		// OpenAI already exposes cumulative counters on this filter's sole worker.
+		// Snapshot deltas without changing its Responses-specific source files.
+		const auto tracker = config.provider == "openai" ? config.openai_usage : nullptr;
+		const auto input_before = tracker ? tracker->input_tokens.load() : 0;
+		const auto output_before = tracker ? tracker->output_tokens.load() : 0;
+		const auto cached_before = tracker ? tracker->cached_tokens.load() : 0;
+		const auto cost_before = tracker ? tracker->estimated_nano_usd.load() : 0;
+		const auto requests_before = tracker ? tracker->requests.load() : 0;
+		auto translated = translate_cloud(config, sentence, target_language, source_language);
+		if (config.audit_usage && tracker && tracker->requests.load() > requests_before) {
+			const auto input = tracker->input_tokens.load() - input_before;
+			const auto output = tracker->output_tokens.load() - output_before;
+			if (input != 0 || output != 0) {
+				config.audit_usage->input_tokens = input;
+				config.audit_usage->output_tokens = output;
+				config.audit_usage->cached_input_tokens = tracker->cached_tokens.load() - cached_before;
+				if (config.model == "gpt-6-luna" || config.model == "gpt-6.1-terra")
+					config.audit_usage->estimated_nano_usd = tracker->estimated_nano_usd.load() - cost_before;
+			}
+		}
+		return translated;
 	};
-	request.publish = [weak](const std::string &text) {
+	request.publish = [weak, ack = request.publish_ack](const std::string &text) {
 		auto target = obs_weak_source_get_source(weak.get());
 		if (!target)
 			return;
 		auto settings = obs_source_get_settings(target);
-		obs_data_set_string(settings, "text", text.c_str());
-		obs_source_update(target, settings);
-		obs_data_release(settings);
+		if (settings) {
+			obs_data_set_string(settings, "text", text.c_str());
+			obs_source_update(target, settings);
+			obs_data_release(settings);
+			if (ack)
+				ack->store(true);
+		}
 		obs_source_release(target);
 	};
 	if (!gf->cloud_pipeline.submit(std::move(request)))

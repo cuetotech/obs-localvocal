@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
+#include "captions/caption-audit-types.h"
 
 struct OpenAIUsageTracker {
 	std::atomic<uint64_t> requests{0};
@@ -34,6 +35,8 @@ struct CloudTranslatorConfig {
 	std::shared_ptr<OpenAIUsageTracker> openai_usage;
 	std::string chat_reasoning_effort, chat_token_field;
 	int chat_token_limit = 0;
+	std::string chat_profile_id;
+	std::shared_ptr<localvocal::CaptionAuditUsage> audit_usage;
 };
 
 inline std::string cloud_cache_key(const CloudTranslatorConfig &config, const std::string &source,

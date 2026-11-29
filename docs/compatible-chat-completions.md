@@ -29,7 +29,7 @@ its own sermon context card. It uses the same F7/F8 gates, bounded queue and ada
 caption presenter, but sends Chat Completions messages instead of Responses input.
 Only final assistant content with finish_reason=stop can reach the presenter.
 Per-request token counts are logged when supplied; no OpenAI cost tracker is used.
-No provider-independent raw transcript audit export is implemented by this change.
+Provider-independent opt-in local JSONL audit logging is available; see [translation audit](translation-audit.md).
 
 Reference: https://ai.google.dev/gemini-api/docs/openai
 Pricing: https://ai.google.dev/gemini-api/docs/pricing

@@ -162,6 +162,7 @@ target_sources(
   PRIVATE src/plugin-main.c
           src/translation-hotkeys.cpp
           src/transcription-filter.cpp
+          src/captions/caption-audit-obs.cpp
           src/transcription-filter.c
           src/transcription-filter-callbacks.cpp
           src/transcription-filter-properties.cpp

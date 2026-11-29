@@ -146,6 +146,12 @@ std::string ChatCompatibleTranslator::translate(const std::string &text, const s
 			const auto n = it->get<long long>();
 			return n > 0 ? static_cast<unsigned long long>(n) : 0;
 		};
+		if (config_.audit_usage) {
+			if (usage.contains("prompt_tokens") && usage.at("prompt_tokens").is_number_integer())
+				config_.audit_usage->input_tokens = read_token("prompt_tokens");
+			if (usage.contains("completion_tokens") && usage.at("completion_tokens").is_number_integer())
+				config_.audit_usage->output_tokens = read_token("completion_tokens");
+		}
 		obs_log(LOG_INFO, "Compatible usage model=%s input=%llu output=%llu",
 			config_.model.c_str(), read_token("prompt_tokens"), read_token("completion_tokens"));
 	}

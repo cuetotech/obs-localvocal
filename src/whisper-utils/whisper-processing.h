@@ -27,6 +27,8 @@ struct DetectionResultWithText {
 	uint64_t end_timestamp_ms;
 	std::vector<whisper_token_data> tokens;
 	std::string language;
+	int64_t audit_asr_inference_ms = -1;
+	int64_t audit_asr_audio_ms = -1;
 };
 
 void whisper_loop(void *data);

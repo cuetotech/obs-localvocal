@@ -100,6 +100,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Compatible parser compile failed' }
           & ./build_x64/tests/responses/RelWithDebInfo/localvocal_chat_compatible_tests.exe
           if ($LASTEXITCODE -ne 0) { throw 'Compatible parser fixture tests failed' }
+          cmake --build build_x64 --config RelWithDebInfo --target localvocal_caption_audit_tests
+          if ($LASTEXITCODE -ne 0) { throw 'Caption audit compile failed' }
+          & ./build_x64/tests/responses/RelWithDebInfo/localvocal_caption_audit_tests.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Caption audit fixture tests failed' }
 
       - name: Test real Qt and curl download worker against local HTTP fixtures
         run: |

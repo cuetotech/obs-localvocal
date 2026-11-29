@@ -997,6 +997,15 @@ void add_sermon_caption_properties(obs_properties_t *ppts, transcription_filter_
 		OBS_TEXT_INFO);
 	obs_properties_add_bool(group, "sermon_mode",
 				"Readable cloud captions + bounded continuous speech");
+	obs_properties_add_bool(group, "cloud_audit_enabled",
+				"Save local translation audit (contains spoken text; opt-in)");
+	obs_properties_add_int_slider(group, "cloud_audit_retention_days",
+				      "Audit retention (days; first enabled filter per OBS session)", 1, 90, 1);
+	obs_properties_add_text(group, "cloud_audit_info",
+		"Local JSONL in the plugin_config/obs-localvocal/translation-audit folder. "
+		"Includes source and translated speech; no API credentials or prompt cards. "
+		"Off by default. Retention is applied at the next audit session start. "
+		"Only enable with permission to retain the spoken content.", OBS_TEXT_INFO);
 	obs_properties_add_bool(group, "english_adaptive_grouping",
 				"Adaptive grouping (ready final captions only; no added wait)");
 	obs_properties_add_int_slider(group, "english_line_chars",
@@ -1110,6 +1119,8 @@ void transcription_filter_defaults(obs_data_t *s)
 	obs_data_set_default_int(s, "sermon_preset", 0);
 	obs_data_set_default_bool(s, "sermon_mode", false);
 	obs_data_set_default_bool(s, "english_adaptive_grouping", true);
+	obs_data_set_default_bool(s, "cloud_audit_enabled", false);
+	obs_data_set_default_int(s, "cloud_audit_retention_days", 30);
 	obs_data_set_default_int(s, "english_line_chars", 46);
 	obs_data_set_default_int(s, "english_reading_cps", 17);
 	obs_data_set_default_int(s, "english_min_dwell", 1500);
