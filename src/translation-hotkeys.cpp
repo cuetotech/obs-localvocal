@@ -19,6 +19,9 @@
 namespace {
 
 std::atomic<bool> cloud_paused{false};
+#ifdef LOCALVOCAL_NEMO_ASR
+std::atomic<uint64_t> nemo_pause_epoch{0}; // even=running, odd=paused; never reset in a live session
+#endif
 std::mutex filters_mutex;
 std::unordered_set<transcription_filter_data *> filters;
 obs_hotkey_id pause_hotkey = OBS_INVALID_HOTKEY_ID;
@@ -124,6 +127,10 @@ void apply_cloud_pause(bool paused)
 		// Destruction first unregisters under this mutex; pointers stay alive
 		// while F7 invalidates queued/in-flight cloud presentations.
 		std::lock_guard<std::mutex> lock(filters_mutex);
+#ifdef LOCALVOCAL_NEMO_ASR
+		if (cloud_paused.load() != paused)
+			nemo_pause_epoch.fetch_add(1);
+#endif
 		cloud_paused.store(paused, std::memory_order_release);
 		outputs = collect_outputs_locked(paused);
 	}
@@ -244,3 +251,7 @@ extern "C" void localvocal_unregister_translation_hotkeys(void)
 	resume_hotkey = OBS_INVALID_HOTKEY_ID;
 	hotkeys_registered = false;
 }
+
+#ifdef LOCALVOCAL_NEMO_ASR
+uint64_t localvocal_nemo_pause_epoch() { return nemo_pause_epoch.load(); }
+#endif

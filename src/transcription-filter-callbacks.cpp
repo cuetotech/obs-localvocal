@@ -100,9 +100,17 @@ std::string send_sentence_to_translation(const std::string &sentence,
 void send_sentence_to_cloud_translation_async(const std::string &sentence,
 					      transcription_filter_data *gf,
 					      const DetectionResultWithText &result,
-					      uint64_t possible_end_ts)
+					      uint64_t possible_end_ts, uint64_t nemo_pause_epoch)
 {
 	std::lock_guard<std::mutex> lock(gf->cloud_mutex);
+#ifdef LOCALVOCAL_NEMO_ASR
+	// Reject finals from an experimental socket opened before a pause/resume boundary.
+	if (nemo_pause_epoch != UINT64_MAX &&
+	    (nemo_pause_epoch != localvocal_nemo_pause_epoch() || (nemo_pause_epoch & 1)))
+		return;
+#else
+	UNUSED_PARAMETER(nemo_pause_epoch);
+#endif
 	// F7 blocks new submissions while F8 resumes without resetting Whisper.
 	// The cloud mutex serializes this gate with pending-caption invalidation.
 	if (!localvocal::cloud_submission_allowed(
@@ -424,7 +432,8 @@ void drain_cloud_captions(transcription_filter_data *gf)
 }
 
 void set_text_callback(uint64_t possible_end_ts, struct transcription_filter_data *gf,
-		       const DetectionResultWithText &resultIn, uint64_t expected_generation)
+		       const DetectionResultWithText &resultIn, uint64_t expected_generation,
+		       uint64_t nemo_pause_epoch)
 {
 	std::lock_guard<std::mutex> settings_lock(gf->settings_mutex);
 	if (expected_generation != UINT64_MAX && expected_generation != gf->caption_generation)
@@ -479,7 +488,7 @@ void set_text_callback(uint64_t possible_end_ts, struct transcription_filter_dat
 				       gf->translate_cloud_output.c_str(), gf->translation_output.c_str());
 
 	if (should_translate_cloud)
-		send_sentence_to_cloud_translation_async(str_copy, gf, result, possible_end_ts);
+		send_sentence_to_cloud_translation_async(str_copy, gf, result, possible_end_ts, nemo_pause_epoch);
 
 	if (should_translate_local) {
 		if (cloud_translation_overrides_local) {

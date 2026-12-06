@@ -27,6 +27,9 @@
 #include <string>
 #include <vector>
 #include "whisper-utils/whisper-utils.h"
+#ifdef LOCALVOCAL_NEMO_ASR
+#include "asr/nemo-contract.h"
+#endif
 
 bool translation_options_callback(obs_properties_t *props, obs_property_t *property,
 				  obs_data_t *settings)
@@ -1017,6 +1020,50 @@ void add_sermon_caption_properties(obs_properties_t *ppts, transcription_filter_
 		OBS_TEXT_INFO);
 }
 
+#ifdef LOCALVOCAL_NEMO_ASR
+static bool asr_backend_visibility(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
+{
+	const bool nemo = localvocal::asr::backend_from_setting(
+		obs_data_get_string(settings, "asr_backend")) == localvocal::asr::Backend::Nemo;
+	for (const char *name : {"nemo_options", "transcription_group", "backend_group",
+				 "whisper_params_group", "partial_group"}) {
+		auto *property = obs_properties_get(props, name);
+		if (!property)
+			continue;
+		const bool advanced_only = std::string(name) == "whisper_params_group" ||
+			std::string(name) == "partial_group";
+		obs_property_set_visible(property, std::string(name) == "nemo_options" ? nemo :
+			(!nemo && (!advanced_only ||
+				  obs_data_get_int(settings, "advanced_settings_mode") == 1)));
+	}
+	return true;
+}
+
+static void add_asr_backend_properties(obs_properties_t *props)
+{
+	auto *selector = obs_properties_add_list(props, "asr_backend", "Speech recognition backend",
+		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(selector, "Whisper.cpp (default)", "whisper");
+	obs_property_list_add_string(selector, "NeMo-Speech.cpp (experimental local service)", "nemo");
+	obs_property_set_modified_callback(selector, asr_backend_visibility);
+	auto *group = obs_properties_create();
+	obs_properties_add_group(props, "nemo_options", "NeMo-Speech.cpp experimental",
+		OBS_GROUP_NORMAL, group);
+	obs_properties_add_text(group, "nemo_model_info",
+		"Nemotron 3.5 ASR Streaming 0.6B Q8, loaded by the separately started local service. "
+		"Choose Korean or English in General > Language. See docs/experimental-nemo-asr.md.",
+		OBS_TEXT_INFO);
+	obs_properties_add_int(group, "nemo_port", "Loopback service port", 1024, 65535, 1);
+	auto *chunk = obs_properties_add_list(group, "nemo_chunk_ms", "PCM transport chunk (ms)",
+		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	for (int ms : {80, 160, 320, 560})
+		obs_property_list_add_int(chunk, std::to_string(ms).c_str(), ms);
+	obs_properties_add_int_slider(group, "nemo_endpoint_ms", "Endpoint silence (ms)", 200, 2000, 50);
+	obs_properties_add_bool(group, "nemo_punctuation", "Automatic punctuation");
+	obs_property_set_visible(obs_properties_get(props, "nemo_options"), false);
+}
+#endif
+
 obs_properties_t *transcription_filter_properties(void *data)
 {
 	struct transcription_filter_data *gf =
@@ -1033,6 +1080,9 @@ obs_properties_t *transcription_filter_properties(void *data)
 	obs_property_list_add_int(advanced_settings, MT_("advanced_mode"), 1);
 	obs_property_set_modified_callback(advanced_settings, advanced_settings_callback);
 
+#ifdef LOCALVOCAL_NEMO_ASR
+	add_asr_backend_properties(ppts);
+#endif
 	add_general_group_properties(ppts);
 	add_sermon_caption_properties(ppts, gf);
 	add_whisper_backend_group_properties(ppts, gf);
@@ -1048,6 +1098,15 @@ obs_properties_t *transcription_filter_properties(void *data)
 	add_logging_group_properties(ppts);
 	add_partial_group_properties(ppts);
 	add_whisper_params_group_properties(ppts);
+#ifdef LOCALVOCAL_NEMO_ASR
+	if (gf && gf->context) {
+		obs_data_t *settings = obs_source_get_settings(gf->context);
+		if (settings) {
+			asr_backend_visibility(ppts, nullptr, settings);
+			obs_data_release(settings);
+		}
+	}
+#endif
 
 	// Add a informative text about the plugin
 	obs_properties_add_text(
@@ -1062,6 +1121,13 @@ obs_properties_t *transcription_filter_properties(void *data)
 void transcription_filter_defaults(obs_data_t *s)
 {
 	obs_log(LOG_DEBUG, "filter defaults");
+#ifdef LOCALVOCAL_NEMO_ASR
+	obs_data_set_default_string(s, "asr_backend", "whisper");
+	obs_data_set_default_int(s, "nemo_port", 8080);
+	obs_data_set_default_int(s, "nemo_chunk_ms", 160);
+	obs_data_set_default_int(s, "nemo_endpoint_ms", 800);
+	obs_data_set_default_bool(s, "nemo_punctuation", true);
+#endif
 
 	obs_data_set_default_bool(s, "buffered_output", false);
 	obs_data_set_default_int(s, "buffer_num_lines", 2);

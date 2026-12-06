@@ -145,6 +145,13 @@ struct transcription_filter_data {
 	audio_resampler_t *resampler_to_whisper;
 	struct deque resampled_buffer = {};
 
+#ifdef LOCALVOCAL_NEMO_ASR
+	// One recognition worker per filter; the selected backend owns the audio queue.
+	std::atomic<bool> nemo_selected{false};
+	std::atomic<bool> nemo_running{false};
+	std::atomic<bool> nemo_accept_audio{false};
+#endif
+
 	/* whisper */
 	std::string whisper_model_path;
 	struct whisper_context *whisper_context;
@@ -305,7 +312,7 @@ enum TranslationType { NO_TRANSLATION = 0, LOCAL_TRANSLATION = 1, CLOUD_TRANSLAT
 // Callback sent when the transcription has a new result
 void set_text_callback(uint64_t possible_end_ts, struct transcription_filter_data *gf,
 		       const DetectionResultWithText &str,
-		       uint64_t expected_generation = UINT64_MAX);
+		       uint64_t expected_generation = UINT64_MAX, uint64_t nemo_pause_epoch = UINT64_MAX);
 void clear_current_caption(transcription_filter_data *gf_, bool reset_cloud = true);
 void drain_cloud_captions(transcription_filter_data *gf);
 

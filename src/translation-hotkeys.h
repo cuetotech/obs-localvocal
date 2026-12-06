@@ -15,3 +15,8 @@ bool localvocal_translation_is_paused();
 void localvocal_translation_filter_register(transcription_filter_data *filter);
 void localvocal_translation_filter_unregister(transcription_filter_data *filter);
 #endif
+
+#if defined(__cplusplus) && defined(LOCALVOCAL_NEMO_ASR)
+#include <cstdint>
+uint64_t localvocal_nemo_pause_epoch();
+#endif
