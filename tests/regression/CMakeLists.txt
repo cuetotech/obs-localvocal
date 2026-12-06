@@ -12,6 +12,8 @@ add_test(NAME translation_regression COMMAND localvocal_regression)
 find_package(Threads REQUIRED)
 add_executable(localvocal_captions captions.cpp)
 target_compile_features(localvocal_captions PRIVATE cxx_std_17)
+# The caption pipeline now includes the shared provider-neutral audit types via src-relative headers.
+target_include_directories(localvocal_captions PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../src")
 target_link_libraries(localvocal_captions PRIVATE Threads::Threads)
 if(MSVC)
   target_compile_options(localvocal_captions PRIVATE /W4 /WX /utf-8)
