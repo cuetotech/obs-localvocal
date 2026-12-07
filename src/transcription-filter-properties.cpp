@@ -289,34 +289,47 @@ void add_transcription_group_properties(obs_properties_t *ppts,
 				 OBS_GROUP_NORMAL, transcription_group);
 
 	#ifdef ENABLE_TRANSCRIBE_CPP
-	auto *backend = obs_properties_add_list(transcription_group, "asr_backend",
-		"Recognition backend", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(backend, "Whisper (built in)", "whisper");
-	obs_property_list_add_string(backend, "transcribe.cpp (experimental local service)", "transcribe_cpp");
-	auto *lang = obs_properties_add_list(transcription_group, "transcribe_language",
-		"transcribe.cpp source language", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(lang, "Korean", "ko");
-	obs_property_list_add_string(lang, "English", "en");
-	obs_properties_add_int(transcription_group, "transcribe_port", "transcribe.cpp loopback port", 1024, 65535, 1);
-	obs_properties_add_text(transcription_group, "transcribe_model_id", "Expected service model ID", OBS_TEXT_DEFAULT);
-	obs_properties_add_path(transcription_group, "transcribe_token_file", "Local service token file",
-		OBS_PATH_FILE, "Token (*.txt)", nullptr);
-	obs_properties_add_int(transcription_group, "transcribe_timeout_ms", "Inference timeout (ms)", 1000, 10000, 500);
-	obs_properties_add_text(transcription_group, "transcribe_backend_info",
-		"Start the matching local service separately. Finalized segments only; Whisper model and decoding settings do not apply.",
-		OBS_TEXT_INFO);
-	obs_property_set_modified_callback(backend, [](obs_properties_t *props, obs_property_t *, obs_data_t *s) {
-		const bool selected = std::string(obs_data_get_string(s, "asr_backend")) == "transcribe_cpp";
-		for (const auto *key : {"transcribe_language", "transcribe_port", "transcribe_model_id",
-			"transcribe_token_file", "transcribe_timeout_ms", "transcribe_backend_info"})
-			if (auto *prop = obs_properties_get(props, key))
-				obs_property_set_visible(prop, selected);
-		for (const auto *key : {"whisper_model_path", "manage_whisper_models", "no_installed_models"})
-			if (auto *prop = obs_properties_get(props, key))
-				obs_property_set_visible(prop, !selected);
-		if (auto *prop = obs_properties_get(props, "whisper_model_path_external"))
-			obs_property_set_visible(prop, !selected &&
-				std::string(obs_data_get_string(s, "whisper_model_path")) == "!!!external!!!");
+	auto *backend=obs_properties_add_list(transcription_group,"asr_backend","Recognition engine",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(backend,"Whisper","whisper");
+	obs_property_list_add_string(backend,"transcribe.cpp (experimental)","transcribe_cpp");
+	auto *lang=obs_properties_add_list(transcription_group,"transcribe_language","Source language (transcribe.cpp)",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(lang,"Korean","ko");obs_property_list_add_string(lang,"English","en");
+	auto *models=obs_properties_add_list(transcription_group,"transcribe_model","Model (transcribe.cpp)",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+	for(const auto &model:get_sorted_models_info(MODEL_TYPE_TRANSCRIPTION_GGUF))
+		if(localvocal::model_installed_locally(model))
+			obs_property_list_add_string(models,model.friendly_name.c_str(),model.friendly_name.c_str());
+	obs_properties_add_button2(transcription_group,"manage_transcribe_models","Manage Models",
+		[](obs_properties_t *props,obs_property_t *,void *) {
+			open_localvocal_model_library((QWidget *)obs_frontend_get_main_window(),MODEL_TYPE_TRANSCRIPTION_GGUF);
+			if(auto *selector=obs_properties_get(props,"transcribe_model")){
+				obs_property_list_clear(selector);
+				for(const auto &model:get_sorted_models_info(MODEL_TYPE_TRANSCRIPTION_GGUF))
+					if(localvocal::model_installed_locally(model))
+						obs_property_list_add_string(selector,model.friendly_name.c_str(),model.friendly_name.c_str());
+			}
+			return true;
+		},nullptr);
+	auto *device=obs_properties_add_list(transcription_group,"transcribe_device","Recognition device (transcribe.cpp)",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(device,"CPU","cpu");
+	obs_property_list_add_string(device,"Vulkan GPU","vulkan");
+	obs_properties_add_int(transcription_group,"transcribe_device_ordinal","Vulkan GPU ordinal",0,15,1);
+	obs_property_set_modified_callback(device,[](obs_properties_t *props,obs_property_t *,obs_data_t *s){
+		if(auto *prop=obs_properties_get(props,"transcribe_device_ordinal"))
+			obs_property_set_visible(prop,std::string(obs_data_get_string(s,"asr_backend"))=="transcribe_cpp" &&
+				std::string(obs_data_get_string(s,"transcribe_device"))=="vulkan");
+		return true;
+	});
+	obs_properties_add_int(transcription_group,"transcribe_timeout_ms","Inference timeout (ms)",1000,10000,500);
+	obs_property_set_modified_callback(backend,[](obs_properties_t *props,obs_property_t *,obs_data_t *s){
+		const bool selected=std::string(obs_data_get_string(s,"asr_backend"))=="transcribe_cpp";
+		for(const auto *key:{"transcribe_language","transcribe_model","manage_transcribe_models","transcribe_device","transcribe_timeout_ms"})
+			if(auto *prop=obs_properties_get(props,key))obs_property_set_visible(prop,selected);
+		if(auto *prop=obs_properties_get(props,"transcribe_device_ordinal"))
+			obs_property_set_visible(prop,selected&&std::string(obs_data_get_string(s,"transcribe_device"))=="vulkan");
+		for(const auto *key:{"whisper_model_path","manage_whisper_models","no_installed_models"})
+			if(auto *prop=obs_properties_get(props,key))obs_property_set_visible(prop,!selected);
+		if(auto *prop=obs_properties_get(props,"whisper_model_path_external"))
+			obs_property_set_visible(prop,!selected&&std::string(obs_data_get_string(s,"whisper_model_path"))=="!!!external!!!");
 		return true;
 	});
 	#endif
@@ -1122,9 +1135,9 @@ void transcription_filter_defaults(obs_data_t *s)
 #ifdef ENABLE_TRANSCRIBE_CPP
 	obs_data_set_default_string(s, "asr_backend", "whisper");
 	obs_data_set_default_string(s, "transcribe_language", "ko");
-	obs_data_set_default_int(s, "transcribe_port", 8767);
-	obs_data_set_default_string(s, "transcribe_model_id", "sensevoice-q8");
-	obs_data_set_default_string(s, "transcribe_token_file", "");
+	obs_data_set_default_string(s, "transcribe_model", "Nemotron 3.5 ASR 0.6B Q8 (751 MB)");
+	obs_data_set_default_string(s, "transcribe_device", "vulkan");
+	obs_data_set_default_int(s, "transcribe_device_ordinal", 0);
 	obs_data_set_default_int(s, "transcribe_timeout_ms", 5000);
 #endif
 	obs_data_set_default_string(s, "whisper_language_select", "en");

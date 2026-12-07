@@ -45,7 +45,7 @@ void update_whisper_model(struct transcription_filter_data *gf, bool force_whisp
 		shutdown_whisper_thread(gf);
 		gf->whisper_model_file_currently_loaded.clear();
 		if (!config.valid() || unsupported) {
-			obs_log(LOG_ERROR, "transcribe.cpp ASR settings invalid; use Korean/English, local token file, model ID, valid port, and disable Whisper-native translation");
+			obs_log(LOG_ERROR, "transcribe.cpp ASR settings invalid; select an installed GGUF, CPU/Vulkan, Korean/English, and disable Whisper-native translation");
 			return;
 		}
 		char *vad_path = obs_module_file("models/silero-vad/silero_vad.onnx");
@@ -66,11 +66,11 @@ void update_whisper_model(struct transcription_filter_data *gf, bool force_whisp
 			gf->transcribe_config = config;
 			gf->transcribe_muted = false;
 			gf->transcribe_retry_after = {};
-			gf->transcribe_request_id = 0;
+			gf->transcribe_ready = false;
 			gf->transcribe_running = true;
 			gf->whisper_thread = std::thread(whisper_loop, gf);
-			obs_log(LOG_INFO, "transcribe.cpp ASR enabled: VAD-segmented, model_id=%s language=%s port=%d",
-				config.model.c_str(), config.language.c_str(), config.port);
+			obs_log(LOG_INFO, "Managed transcribe.cpp configured: %s language=%s device=%s",
+				config.model.c_str(), config.language.c_str(), config.device.c_str());
 		} catch (...) {
 			if (vad_path)
 				bfree(vad_path);

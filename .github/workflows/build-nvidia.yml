@@ -29,7 +29,7 @@ jobs:
   windows-x64-nvidia:
     name: Windows x64 NVIDIA (RelWithDebInfo)
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 100
     defaults:
       run:
         shell: pwsh
@@ -53,12 +53,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Test compile failed' }
           ctest --test-dir build-regression -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'Regression tests failed' }
-
-      - name: Test transcribe.cpp local protocol without model weights
-        run: |
-          $ErrorActionPreference = 'Stop'
-          python -m unittest discover -s tools/transcribe_cpp -p test_service.py -v
-          if ($LASTEXITCODE -ne 0) { throw 'transcribe.cpp protocol tests failed' }
 
       - name: Initialize Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
@@ -136,9 +130,115 @@ jobs:
           }
           $names | Sort-Object
 
+      - name: Install pinned Vulkan SDK for isolated worker build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = Join-Path $env:RUNNER_TEMP 'vulkansdk-windows-X64-1.4.328.1.exe'
+          Invoke-WebRequest -Uri 'https://sdk.lunarg.com/sdk/download/1.4.328.1/windows/vulkansdk-windows-X64-1.4.328.1.exe' -OutFile $sdk
+          if ((Get-FileHash $sdk -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a8675df6d538079c2a719a9373994948091db785b48f142e024254e76348d16c') { throw 'Vulkan SDK hash mismatch' }
+          $sdkRoot = 'C:\VulkanSDK\1.4.328.1'
+          $install = Start-Process -FilePath $sdk -ArgumentList @('--root',$sdkRoot,'--accept-licenses','--default-answer','--confirm-command','install') -Wait -PassThru
+          if ($install.ExitCode -ne 0 -or !(Test-Path "$sdkRoot\Bin\glslc.exe")) { throw 'Pinned Vulkan SDK install failed' }
+          "VULKAN_SDK=$sdkRoot" >> $env:GITHUB_ENV
+          "$sdkRoot\Bin" >> $env:GITHUB_PATH
+
+      - name: Build and stage pinned managed transcribe.cpp workers
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $catalog = @(Get-ChildItem release/RelWithDebInfo -Recurse -File -Filter 'models_directory.json')
+          if ($catalog.Count -ne 1) { throw 'Cannot resolve plugin data directory' }
+          $stage = Join-Path $catalog[0].Directory.Parent.FullName 'runtime'
+          ./.github/scripts/Build-TranscribeWorker.ps1 -Stage $stage
+          foreach ($name in @('transcribe-worker-cpu.exe','transcribe-worker-vulkan.exe','runtime-manifest.json','transcribe.cpp-LICENSE.txt')) {
+            if (!(Test-Path (Join-Path $stage $name))) { throw "Missing runtime payload $name" }
+          }
+
       - name: Package NVIDIA installer and ZIP
         run: |
           ./.github/scripts/Package-Windows.ps1 -Target x64 -Configuration RelWithDebInfo -Acceleration nvidia -BuildInstaller
+
+      - name: Verify managed runtime in portable ZIP
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $spec = Get-Content -Raw buildspec.json | ConvertFrom-Json
+          $zip = "release/$($spec.name)-$($spec.version)-windows-x64-nvidia.zip"
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
+          try {
+            foreach ($name in @('transcribe-worker-cpu.exe','transcribe-worker-vulkan.exe','runtime-manifest.json','transcribe.cpp-LICENSE.txt')) {
+              if (-not ($archive.Entries | Where-Object { $_.FullName -match ('[/\\]runtime[/\\]' + [regex]::Escape($name) + '
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $spec = Get-Content -Raw buildspec.json | ConvertFrom-Json
+          $base = "release/$($spec.name)-$($spec.version)-windows-x64-nvidia"
+          $files = @("$base.zip", "$base-Installer.exe")
+          $lines = foreach ($file in $files) {
+            if (-not (Test-Path $file)) { throw "Package missing: $file" }
+            $hash = Get-FileHash $file -Algorithm SHA256
+            "$($hash.Hash.ToLower())  $(Split-Path $file -Leaf)"
+          }
+          $lines | Set-Content release/SHA256SUMS.txt -Encoding utf8
+          @(
+            "Source: $env:GITHUB_SHA",
+            "Run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID",
+            'Configuration: Windows x64 NVIDIA RelWithDebInfo',
+            'CUDA build selection and DLL presence checked; managed transcribe.cpp CPU/Vulkan binaries built and staged, CPU ABI/device probe checked; GPU/model inference and OBS runtime NOT tested by CI.'
+          ) | Set-Content release/BUILDINFO.txt -Encoding utf8
+
+      - name: Audit model payload and individual package sizes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $spec = Get-Content -Raw buildspec.json | ConvertFrom-Json
+          $base = "release/$($spec.name)-$($spec.version)-windows-x64-nvidia"
+          $portable = Get-Item "$base.zip"
+          $installer = Get-Item "$base-Installer.exe"
+          $models = @(Get-ChildItem release/RelWithDebInfo -Recurse -File -Filter '*.bin')
+          $turbo = @($models | Where-Object { $_.Name -match '(?i)large-v3-turbo' })
+          if ($turbo.Count -ne 0) { throw "Unexpected bundled Whisper Turbo model weights" }
+          $largest = @(Get-ChildItem release/RelWithDebInfo -Recurse -File |
+            Sort-Object Length -Descending | Select-Object -First 12)
+          $lines = @(
+            "Source: $env:GITHUB_SHA",
+            "Portable ZIP: $($portable.Length) bytes ($([math]::Round($portable.Length / 1MB, 1)) MiB)",
+            "Installer EXE: $($installer.Length) bytes ($([math]::Round($installer.Length / 1MB, 1)) MiB)",
+            'Bundled model .bin files (non-Turbo):'
+          )
+          foreach ($model in $models) {
+            $lines += "  $($model.Name): $($model.Length) bytes"
+          }
+          $lines += 'Largest installed files:'
+          foreach ($file in $largest) {
+            $lines += "  $($file.Name): $($file.Length) bytes"
+          }
+          $lines += 'Turbo V3 weights not bundled; separate on-demand download.'
+          $lines | Set-Content release/PACKAGE-MANIFEST.txt -Encoding utf8
+          $lines | Write-Output
+
+      - name: Upload portable NVIDIA ZIP
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LocalVocal-Portable-NVIDIA-${{ github.sha }}
+          path: |
+            release/*-windows-x64-nvidia.zip
+            release/SHA256SUMS.txt
+            release/BUILDINFO.txt
+            release/PACKAGE-MANIFEST.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Windows NVIDIA installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LocalVocal-Installer-NVIDIA-${{ github.sha }}
+          path: |
+            release/*-windows-x64-nvidia-Installer.exe
+            release/SHA256SUMS.txt
+            release/BUILDINFO.txt
+            release/PACKAGE-MANIFEST.txt
+          if-no-files-found: error
+          retention-days: 30
+) })) { throw "Missing packaged $name" }
+            }
+          } finally { $archive.Dispose() }
 
       - name: Record provenance and checksums
         run: |
@@ -156,7 +256,7 @@ jobs:
             "Source: $env:GITHUB_SHA",
             "Run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID",
             'Configuration: Windows x64 NVIDIA RelWithDebInfo',
-            'CUDA build selection and DLL presence checked; GPU inference and OBS runtime NOT tested by CI.'
+            'CUDA build selection and DLL presence checked; managed transcribe.cpp CPU/Vulkan binaries built and staged, CPU ABI/device probe checked; GPU/model inference and OBS runtime NOT tested by CI.'
           ) | Set-Content release/BUILDINFO.txt -Encoding utf8
 
       - name: Audit model payload and individual package sizes

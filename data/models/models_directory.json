@@ -1,6 +1,22 @@
 {
   "models": [
     {
+      "friendly_name": "Nemotron 3.5 ASR 0.6B Q8 (751 MB)",
+      "local_folder_name": "transcribe-nemotron-3.5-0.6b-q8-0221a87",
+      "type": "MODEL_TYPE_TRANSCRIPTION_GGUF",
+      "files": [
+        {
+          "url": "https://huggingface.co/handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf/resolve/0221a878b3f4c3efd14e976702058fe998d41573/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+          "sha256": "b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c"
+        }
+      ],
+      "extra": {
+        "language": "Korean, English (multilingual)",
+        "description": "Experimental segmented ASR. OpenMDW-1.1; review publisher terms before downloading.",
+        "source": "handy-computer / NVIDIA"
+      }
+    },
+    {
       "friendly_name": "M2M-100 418M (495Mb)",
       "local_folder_name": "m2m-100-418m",
       "type": "MODEL_TYPE_TRANSLATION",

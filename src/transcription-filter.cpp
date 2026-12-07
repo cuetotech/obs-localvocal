@@ -239,8 +239,9 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 		#ifdef ENABLE_TRANSCRIBE_CPP
 		if (gf->transcribe_running.load() && gf->transcribe_muted.exchange(false))
 			discard_audio_input_locked(gf);
-		if (!gf->transcribe_running.load() && gf->whisper_context == nullptr)
-			return audio;
+		if ((!gf->transcribe_running.load() && gf->whisper_context == nullptr) ||
+		    (gf->transcribe_running.load() && !gf->transcribe_ready.load()))
+			return audio; // Never queue old speech during model loading/restart.
 		#endif
 		if (!audio->frames || !gf->sample_rate || audio->frames > gf->frames)
 			return audio;

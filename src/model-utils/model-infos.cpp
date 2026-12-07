@@ -74,6 +74,8 @@ std::optional<ModelInfo> parse_model_json(const nlohmann::json &model)
 				model_info.type = ModelType::MODEL_TYPE_TRANSLATION;
 			else if (type_str == "MODEL_TYPE_TRANSCRIPTION_COREML")
 				model_info.type = ModelType::MODEL_TYPE_TRANSCRIPTION_COREML;
+			else if (type_str == "MODEL_TYPE_TRANSCRIPTION_GGUF")
+				model_info.type = ModelType::MODEL_TYPE_TRANSCRIPTION_GGUF;
 			else
 				obs_log(LOG_WARNING, "Invalid 'type' for model: %s",
 					model_info.friendly_name.c_str());

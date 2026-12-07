@@ -238,10 +238,9 @@ struct transcription_filter_data {
 	// Use std for thread and mutex
 	std::thread whisper_thread;
 #ifdef ENABLE_TRANSCRIBE_CPP
-	std::atomic<bool> transcribe_running{false}, transcribe_muted{false};
+	std::atomic<bool> transcribe_running{false}, transcribe_muted{false}, transcribe_ready{false};
 	localvocal::asr::TranscribeConfig transcribe_config;
 	std::chrono::steady_clock::time_point transcribe_retry_after{};
-	uint64_t transcribe_request_id = 0;
 #endif
 
 	std::mutex whisper_buf_mutex;

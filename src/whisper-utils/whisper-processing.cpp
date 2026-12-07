@@ -494,6 +494,11 @@ void whisper_loop(void *data)
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 			continue;
 		}
+		if (gf->transcribe_running.load() && !localvocal::asr::ensure_transcribe_worker(gf)) {
+			drain_cloud_captions(gf);
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			continue;
+		}
 		#endif
 		if (gf->vad_mode == VAD_MODE_HYBRID) {
 			current_vad_state = hybrid_vad_segmentation(gf, current_vad_state);
@@ -554,5 +559,8 @@ void whisper_loop(void *data)
 		}
 	}
 
+	#ifdef ENABLE_TRANSCRIBE_CPP
+	localvocal::asr::stop_transcribe_worker(gf);
+	#endif
 	obs_log(gf->log_level, "Exiting whisper thread");
 }
