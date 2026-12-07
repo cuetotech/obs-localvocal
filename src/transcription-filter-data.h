@@ -150,6 +150,8 @@ struct transcription_filter_data {
 	std::atomic<bool> nemo_selected{false};
 	std::atomic<bool> nemo_running{false};
 	std::atomic<bool> nemo_accept_audio{false};
+	std::atomic<bool> nemo_input_gap{false};
+	std::atomic<uint64_t> nemo_origin_ms{0};
 #endif
 
 	/* whisper */

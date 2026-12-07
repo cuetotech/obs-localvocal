@@ -1,6 +1,7 @@
 #include "nemo-service.h"
 #include "nemo-websocket.h"
 #include "transcription-filter-data.h"
+#include "transcription-filter-utils.h"
 #include "translation-hotkeys.h"
 #include "transcription-utils.h"
 #include "plugin-support.h"
@@ -66,15 +67,20 @@ bool take_packet(transcription_filter_data *gf, audio_resampler_t *resampler, QB
 			deque_pop_front(&gf->input_buffers[c], gf->copy_buffers[c], bytes);
 	}
 	if (!has_anchor) {
-		anchor = info.timestamp_offset_ns / 1000000ULL;
-		if (anchor > now_ms()) return false;
+		const auto origin = gf->nemo_origin_ms.load();
+		const auto captured = info.timestamp_offset_ns / 1000000ULL;
+		// NeMo packets carry absolute capture time; Whisper metadata is unchanged.
+		if (!origin || captured < origin || captured > now_ms() + 1000) return false;
+		anchor = captured - origin;
 		has_anchor = true;
 	}
 	uint8_t *resampled[MAX_PREPROC_CHANNELS]{};
 	uint32_t frames = 0;
 	uint64_t offset = 0;
-	if (!audio_resampler_resample(resampler, resampled, &frames, &offset,
-		reinterpret_cast<const uint8_t **>(gf->copy_buffers), info.frames))
+	const uint8_t *input[MAX_PREPROC_CHANNELS]{};
+	for (size_t c = 0; c < gf->channels; ++c)
+		input[c] = reinterpret_cast<const uint8_t *>(gf->copy_buffers[c]);
+	if (!audio_resampler_resample(resampler, resampled, &frames, &offset, input, info.frames))
 		return false;
 	if (frames > sample_rate * max_packet_ms / 1000 || (frames && !resampled[0]))
 		return false;
@@ -132,7 +138,7 @@ bool serve_session(transcription_filter_data *gf, const Config &config)
 	QElapsedTimer audio_idle;
 	audio_idle.start();
 	while (gf->nemo_running.load() && gf->active.load()) {
-		if (gf->clear_buffers.exchange(false)) {
+		if (gf->clear_buffers.exchange(false) || gf->nemo_input_gap.exchange(false)) {
 			gf->nemo_accept_audio = false;
 			clear_current_caption(gf);
 			obs_log(LOG_WARNING, "NeMo ASR input discontinuity; discarded old stream");
@@ -154,7 +160,8 @@ bool serve_session(transcription_filter_data *gf, const Config &config)
 
 		for (int n = 0; n < 64; ++n) {
 			QByteArray message;
-			const auto state = socket.read(message, n == 0 && pcm.size() < chunk_bytes ? 5 : 0);
+			const auto state = socket.read(message, n == 0 && pcm.size() < chunk_bytes &&
+				pcm.size() == previous ? 5 : 0);
 			if (state == LoopbackWebSocket::Read::Failed) return false;
 			if (state == LoopbackWebSocket::Read::Empty) break;
 			const auto doc = QJsonDocument::fromJson(message);
@@ -198,7 +205,7 @@ bool serve_session(transcription_filter_data *gf, const Config &config)
 				}
 			}
 			if (!gf->nemo_running.load() || !gf->active.load() || gf->clear_buffers.load() ||
-			    gf->caption_generation.load() != generation ||
+			    gf->nemo_input_gap.load() || gf->caption_generation.load() != generation ||
 			    (config.cloud && localvocal_nemo_pause_epoch() != epoch))
 				return true;
 			DetectionResultWithText result{DETECTION_RESULT_SPEECH,
@@ -212,9 +219,13 @@ bool serve_session(transcription_filter_data *gf, const Config &config)
 		if (!gf->cleared_last_sub && now_ms() - gf->last_sub_render_time > gf->max_sub_duration)
 			clear_current_caption(gf, false);
 		// Upstream caps session audio at 512 MiB. Rotate well below that on a final.
-		if (previous_final_ms && sent_frames >= 3ULL * 60 * 60 * sample_rate &&
-		    sent_frames * 1000 / sample_rate - previous_final_ms < static_cast<uint64_t>(config.chunk))
+		const auto sent_ms = sent_frames * 1000 / sample_rate;
+		if ((previous_final_ms && sent_ms >= 3ULL * 60 * 60 * 1000 &&
+		     sent_ms - previous_final_ms < static_cast<uint64_t>(config.chunk)) ||
+		    sent_ms >= 4ULL * 60 * 60 * 1000) {
+			obs_log(LOG_INFO, "NeMo ASR rotating bounded audio session");
 			return true;
+		}
 	}
 	return true;
 }
@@ -249,6 +260,7 @@ void clear_nemo_input(transcription_filter_data *gf)
 	std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex);
 	clear_locked(gf);
 	gf->clear_buffers = false;
+	gf->nemo_input_gap = false;
 }
 void start_nemo_service(transcription_filter_data *gf, obs_data *s)
 {

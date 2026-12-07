@@ -177,6 +177,9 @@ bool translation_cloud_options_callback(obs_properties_t *props, obs_property_t 
 	return true;
 }
 
+#ifdef LOCALVOCAL_NEMO_ASR
+static bool asr_backend_visibility(obs_properties_t *, obs_property_t *, obs_data_t *);
+#endif
 bool advanced_settings_callback(obs_properties_t *props, obs_property_t *property,
 				obs_data_t *settings)
 {
@@ -190,6 +193,9 @@ bool advanced_settings_callback(obs_properties_t *props, obs_property_t *propert
 	}
 	translation_options_callback(props, NULL, settings);
 	translation_cloud_options_callback(props, NULL, settings);
+#ifdef LOCALVOCAL_NEMO_ASR
+	asr_backend_visibility(props, nullptr, settings);
+#endif
 	return true;
 }
 
@@ -1035,6 +1041,10 @@ static bool asr_backend_visibility(obs_properties_t *props, obs_property_t *, ob
 		obs_property_set_visible(property, std::string(name) == "nemo_options" ? nemo :
 			(!nemo && (!advanced_only ||
 				  obs_data_get_int(settings, "advanced_settings_mode") == 1)));
+	}
+	for (const char *name : {"vad_mode", "vad_threshold", "duration_filter_threshold", "segment_duration"}) {
+		auto *property = obs_properties_get(props, name);
+		if (property) obs_property_set_visible(property, !nemo);
 	}
 	return true;
 }

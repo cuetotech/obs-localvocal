@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstddef>
 #include <limits>
 #include <string_view>
 
@@ -25,7 +26,7 @@ inline int16_t pcm16(float f)
 }
 constexpr std::string_view model_id = "somang-nemotron-3.5-q8";
 constexpr std::string_view path = "/v1/audio/transcriptions/realtime";
-constexpr size_t max_message = 256 * 1024;
+constexpr std::size_t max_message = 256 * 1024;
 // Pinned server reports audio_processed in seconds, monotonically per stream.
 // Reject repeated/out-of-order finals; never equate inference time with speech time.
 inline uint64_t final_end_ms(double seconds, uint64_t sent_ms, uint64_t previous_ms)

@@ -15,7 +15,6 @@ class LoopbackWebSocket {
 	QTcpSocket socket_;
 	QByteArray rx_, fragments_;
 	bool fragmented_ = false;
-	bool failed_ = false;
 	static QByteArray random_bytes(int size)
 	{
 		QByteArray result(size, '\0');
@@ -106,7 +105,6 @@ public:
 	}
 	Read read(QByteArray &message, int wait_ms = 0)
 	{
-		if (failed_) return Read::Failed;
 		if (!read_bytes(wait_ms)) return Read::Failed;
 		for (int iterations = 0; iterations < 64; ++iterations) {
 			if (rx_.size() < 2) return Read::Empty;

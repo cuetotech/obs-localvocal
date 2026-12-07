@@ -208,6 +208,9 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 	}
 
 	if (!gf->active) {
+#ifdef LOCALVOCAL_NEMO_ASR
+		if (gf->nemo_selected.load()) gf->nemo_input_gap = true;
+#endif
 		return audio;
 	}
 
@@ -229,6 +232,10 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 		obs_source_t *parent_source = obs_filter_get_parent(gf->context);
 		if (parent_source != nullptr && obs_source_muted(parent_source)) {
 			// Source is muted, do not process audio
+#ifdef LOCALVOCAL_NEMO_ASR
+			if (gf->nemo_selected.load() && gf->nemo_accept_audio.load())
+				gf->nemo_input_gap = true;
+#endif
 			return audio;
 		}
 	}
@@ -248,6 +255,14 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 		struct transcription_filter_audio_info info = {0};
 		info.frames = audio->frames; // number of frames in this packet
 		// calculate timestamp offset from the start of the stream
+#ifdef LOCALVOCAL_NEMO_ASR
+		if (gf->nemo_selected.load()) {
+			const auto now = now_ns();
+			const auto duration = static_cast<uint64_t>(audio->frames) * 1000000000ULL /
+				gf->sample_rate;
+			info.timestamp_offset_ns = now > duration ? now - duration : 0;
+		} else
+#endif
 		info.timestamp_offset_ns = now_ns() - gf->start_timestamp_ms * 1000000;
 		deque_push_back(&gf->info_buffer, &info, sizeof(info));
 		// Keep the live audio path bounded; trim complete packets and their paired metadata.
@@ -388,6 +403,13 @@ void transcription_filter_update(void *data, obs_data_t *s)
 	struct transcription_filter_data *gf =
 		static_cast<struct transcription_filter_data *>(data);
 	std::unique_lock<std::mutex> settings_lock(gf->settings_mutex);
+#ifdef LOCALVOCAL_NEMO_ASR
+	// Stop the old session before applying any new settings; join only after unlock.
+	if (gf->nemo_selected.load()) {
+		gf->nemo_accept_audio = false;
+		gf->nemo_running = false;
+	}
+#endif
 	++gf->caption_generation;
 	obs_log(gf->log_level, "LocalVocal filter update");
 
@@ -828,8 +850,9 @@ void transcription_filter_update(void *data, obs_data_t *s)
 		shutdown_whisper_thread(gf);
 		localvocal::asr::clear_nemo_input(gf);
 		if (gf->context && (obs_source_enabled(gf->context) || gf->initial_creation)) {
-			gf->active = true;
+			if (gf->initial_creation) gf->active = true;
 			gf->initial_creation = false;
+			gf->nemo_origin_ms = gf->start_timestamp_ms;
 			localvocal::asr::start_nemo_service(gf, s);
 		}
 		return;

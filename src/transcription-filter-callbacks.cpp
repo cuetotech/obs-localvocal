@@ -438,6 +438,13 @@ void set_text_callback(uint64_t possible_end_ts, struct transcription_filter_dat
 	std::lock_guard<std::mutex> settings_lock(gf->settings_mutex);
 	if (expected_generation != UINT64_MAX && expected_generation != gf->caption_generation)
 		return;
+#ifdef LOCALVOCAL_NEMO_ASR
+	if (gf->nemo_selected.load() &&
+	    (!gf->nemo_running.load() || gf->nemo_input_gap.load() || gf->clear_buffers.load() ||
+	     !gf->active.load() ||
+	     (nemo_pause_epoch != UINT64_MAX && nemo_pause_epoch != localvocal_nemo_pause_epoch())))
+		return;
+#endif
 	DetectionResultWithText result = resultIn;
 
 	std::string str_copy = result.text;
@@ -736,6 +743,12 @@ void recording_state_callback(enum obs_frontend_event event, void *data)
 			}
 			gf_->sentence_number = 1;
 			gf_->start_timestamp_ms = now_ms();
+#ifdef LOCALVOCAL_NEMO_ASR
+			if (gf_->nemo_selected.load()) {
+				gf_->nemo_origin_ms = gf_->start_timestamp_ms;
+				gf_->nemo_input_gap = true;
+			}
+#endif
 		}
 	} else if (event == OBS_FRONTEND_EVENT_RECORDING_STOPPING) {
 #ifdef ENABLE_WEBVTT
