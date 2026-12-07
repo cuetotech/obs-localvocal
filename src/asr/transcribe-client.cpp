@@ -55,6 +55,14 @@ TranscribeConfig read_transcribe_settings(obs_data *s)
 	config.model = obs_data_get_string(s, "transcribe_model_id");
 	config.port = static_cast<int>(obs_data_get_int(s, "transcribe_port"));
 	config.timeout_ms = static_cast<int>(obs_data_get_int(s, "transcribe_timeout_ms"));
+#ifdef LOCALVOCAL_MANAGED_ASR
+	config.managed = obs_data_get_bool(s, "asr_managed");
+	if (config.managed) {
+		config.model = obs_data_get_string(s, "transcribe_managed_model");
+		config.port = 0;
+		return config; // The worker obtains its private port/token from the supervisor.
+	}
+#endif
 	try {
 		std::ifstream in(std::filesystem::u8path(obs_data_get_string(s, "transcribe_token_file")),
 				std::ios::binary);
@@ -127,7 +135,7 @@ std::optional<std::string> request_transcription(transcription_filter_data *gf,
 		    result.value("request_id", std::string{}) != id ||
 		    result.value("model", std::string{}) != config.model ||
 		    result.value("language", std::string{}) != config.language ||
-		    !valid_transcribe_commit(result.value("runtime_commit", std::string{})) ||
+		    !valid_transcribe_commit(result.value("runtime_commit", std::string{}), config.managed) ||
 		    result.value("frames", size_t{0}) != frames ||
 		    !result.contains("text") || !result["text"].is_string())
 			return fail();

@@ -1068,6 +1068,21 @@ static bool asr_backend_visibility(obs_properties_t *props, obs_property_t *, ob
 	visible("whisper_params_group", whisper && advanced);
 	visible("partial_group", whisper && advanced);
 	visible("whisper_language_select", !transcribe);
+#ifdef LOCALVOCAL_MANAGED_ASR
+	const bool managed = obs_data_get_bool(settings, "asr_managed");
+	visible("asr_managed", !whisper);
+	visible("asr_managed_device", !whisper && managed);
+	visible("asr_managed_info", !whisper && managed);
+	visible("transcribe_managed_model", transcribe && managed);
+	visible("transcribe_managed_device_id", transcribe && managed && advanced);
+	visible("nemo_managed_gpu", nemo && managed && advanced);
+	visible("nemo_right_context", nemo && managed && advanced);
+	visible("transcribe_port", transcribe && !managed);
+	visible("transcribe_model_id", transcribe && !managed);
+	visible("transcribe_token_file", transcribe && !managed);
+	visible("transcribe_backend_info", transcribe && !managed);
+	visible("nemo_port", nemo && !managed);
+#endif
 	for (const auto *key : {"vad_mode", "vad_threshold", "duration_filter_threshold", "segment_duration"})
 		visible(key, !nemo);
 	return true;
@@ -1078,11 +1093,35 @@ static void add_asr_backend_properties(obs_properties_t *props)
 	auto *selector = obs_properties_add_list(props, "asr_backend", "Speech recognition backend",
 		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(selector, "Whisper.cpp (default)", "whisper");
+#ifdef LOCALVOCAL_MANAGED_ASR
+	obs_properties_add_button2(props, "manage_asr_engines", "Manage ASR engines (install / verify / remove)",
+		[](obs_properties_t *, obs_property_t *, void *) {
+			localvocal::asr::open_managed_asr_manager((QWidget *)obs_frontend_get_main_window());
+			return false;
+		}, nullptr);
+	auto *mode = obs_properties_add_bool(props, "asr_managed", "Automatically run installed local ASR service");
+	obs_property_set_modified_callback(mode, asr_backend_visibility);
+	auto *device = obs_properties_add_list(props, "asr_managed_device", "Local ASR device",
+		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(device, "NVIDIA CUDA", "cuda");
+	obs_property_list_add_string(device, "Vulkan", "vulkan");
+	obs_property_list_add_string(device, "CPU", "cpu");
+	obs_properties_add_text(props, "asr_managed_info",
+		"Install the matching model and device in Manage ASR engines. Enable or re-enable the filter to start it. No automatic downloads.",
+		OBS_TEXT_INFO);
+#endif
 #ifdef ENABLE_TRANSCRIBE_CPP
 	obs_property_list_add_string(selector, "transcribe.cpp (experimental local service)", "transcribe_cpp");
 	{
 	auto *group = obs_properties_create();
 	obs_properties_add_group(props, "transcribe_options", "transcribe.cpp experimental", OBS_GROUP_NORMAL, group);
+#ifdef LOCALVOCAL_MANAGED_ASR
+	auto *managed_model = obs_properties_add_list(group, "transcribe_managed_model", "Managed speech model",
+		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(managed_model, "SenseVoice Small Q8", "sensevoice");
+	obs_property_list_add_string(managed_model, "Qwen3-ASR 0.6B Q8", "qwen");
+	obs_properties_add_text(group, "transcribe_managed_device_id", "Exact device ID (optional, advanced)", OBS_TEXT_DEFAULT);
+#endif
 	auto *lang = obs_properties_add_list(group, "transcribe_language",
 		"transcribe.cpp source language", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(lang, "Korean", "ko");
@@ -1104,8 +1143,15 @@ static void add_asr_backend_properties(obs_properties_t *props)
 	{
 	auto *group = obs_properties_create();
 	obs_properties_add_group(props, "nemo_options", "NeMo-Speech.cpp experimental", OBS_GROUP_NORMAL, group);
+#ifdef LOCALVOCAL_MANAGED_ASR
+	obs_properties_add_int(group, "nemo_managed_gpu", "Managed GPU index", 0, 15, 1);
+	auto *right = obs_properties_add_list(group, "nemo_right_context", "Encoder right-context frames",
+		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	for (int frames : {0, 1, 3, 6, 13})
+		obs_property_list_add_int(right, std::to_string(frames).c_str(), frames);
+#endif
 	obs_properties_add_text(group, "nemo_model_info",
-		"Nemotron 3.5 ASR Streaming 0.6B Q8, loaded by the separately started local service. "
+		"Nemotron 3.5 ASR Streaming 0.6B Q8. "
 		"Choose Korean or English in General > Language. See docs/experimental-nemo-asr.md.", OBS_TEXT_INFO);
 	obs_properties_add_int(group, "nemo_port", "Loopback service port", 1024, 65535, 1);
 	auto *chunk = obs_properties_add_list(group, "nemo_chunk_ms", "PCM transport chunk (ms)", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
@@ -1194,6 +1240,14 @@ void transcription_filter_defaults(obs_data_t *s)
 	obs_data_set_default_string(s, "whisper_model_path", "Whisper Tiny English (74Mb)");
 #if defined(LOCALVOCAL_NEMO_ASR) || defined(ENABLE_TRANSCRIBE_CPP)
 	obs_data_set_default_string(s, "asr_backend", "whisper");
+#ifdef LOCALVOCAL_MANAGED_ASR
+	obs_data_set_default_bool(s, "asr_managed", true);
+	obs_data_set_default_string(s, "asr_managed_device", "cuda");
+	obs_data_set_default_string(s, "transcribe_managed_model", "sensevoice");
+	obs_data_set_default_string(s, "transcribe_managed_device_id", "");
+	obs_data_set_default_int(s, "nemo_managed_gpu", 0);
+	obs_data_set_default_int(s, "nemo_right_context", 1);
+#endif
 #endif
 #ifdef LOCALVOCAL_NEMO_ASR
 	obs_data_set_default_int(s, "nemo_port", 8080);

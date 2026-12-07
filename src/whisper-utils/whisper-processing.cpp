@@ -433,6 +433,32 @@ void whisper_loop(void *data)
 
 	obs_log(gf->log_level, "Starting whisper thread");
 
+#ifdef LOCALVOCAL_MANAGED_ASR
+	std::unique_ptr<localvocal::asr::ManagedProcess> managed;
+	if (gf->transcribe_running.load() && gf->transcribe_managed_options.enabled) {
+		managed = std::make_unique<localvocal::asr::ManagedProcess>();
+		if (!managed->start(gf->transcribe_managed_options, [gf] { return !gf->transcribe_running.load(); })) {
+			gf->transcribe_service_ready = false;
+			gf->transcribe_running = false;
+			return;
+		}
+		gf->transcribe_config.port = managed->port();
+		gf->transcribe_config.model = managed->model();
+		gf->transcribe_config.token = managed->token();
+		if (!gf->transcribe_config.valid() || !gf->transcribe_running.load()) {
+			gf->transcribe_service_ready = false;
+			gf->transcribe_running = false;
+			return;
+		}
+		// Drop any packet/generation boundary observed during startup.
+		{
+			std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex);
+			discard_audio_input_locked(gf);
+		}
+		gf->transcribe_service_ready = true;
+	}
+#endif
+
 	vad_state current_vad_state = {false, 0, 0, 0};
 	uint64_t reported_discontinuities = 0;
 
@@ -441,6 +467,14 @@ void whisper_loop(void *data)
 
 	// Thread main loop
 	while (true) {
+#ifdef LOCALVOCAL_MANAGED_ASR
+		if (managed && !managed->alive()) {
+			gf->transcribe_service_ready = false;
+			gf->transcribe_running = false;
+			obs_log(LOG_ERROR, "Managed transcribe.cpp service stopped; re-enable the filter to retry");
+			break;
+		}
+#endif
 		ProfileScope(whisper_loop_name);
 		{
 			ProfileScope("lock whisper ctx");
@@ -554,5 +588,12 @@ void whisper_loop(void *data)
 		}
 	}
 
+	#ifdef LOCALVOCAL_MANAGED_ASR
+	if (managed) {
+		gf->transcribe_service_ready = false;
+		managed->stop();
+		gf->transcribe_config.token.clear();
+	}
+#endif
 	obs_log(gf->log_level, "Exiting whisper thread");
 }

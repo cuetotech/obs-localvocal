@@ -20,6 +20,9 @@ struct Config {
 	std::string language;
 	int port, chunk, endpoint;
 	bool punctuation, cloud;
+#ifdef LOCALVOCAL_MANAGED_ASR
+	ManagedOptions managed{};
+#endif
 };
 void clear_locked(transcription_filter_data *gf)
 {
@@ -252,7 +255,26 @@ bool serve_session(transcription_filter_data *gf, const Config &config)
 }
 void run(transcription_filter_data *gf, Config config)
 {
+#ifdef LOCALVOCAL_MANAGED_ASR
+	std::unique_ptr<ManagedProcess> managed;
+	if (config.managed.enabled) {
+		managed = std::make_unique<ManagedProcess>();
+		if (!managed->start(config.managed, [gf] { return !gf->nemo_running.load(); })) {
+			gf->nemo_accept_audio = false;
+			gf->nemo_running = false;
+			return;
+		}
+		config.port = managed->port();
+	}
+#endif
 	while (gf->nemo_running.load()) {
+#ifdef LOCALVOCAL_MANAGED_ASR
+		if (managed && !managed->alive()) {
+			obs_log(LOG_ERROR, "Managed NeMo service stopped; re-enable the filter to retry");
+			gf->nemo_running = false;
+			break;
+		}
+#endif
 		if (!gf->active.load() || gf->nemo_muted.load()) {
 			clear_nemo_input(gf);
 			retry_delay(gf);
@@ -293,7 +315,14 @@ void start_nemo_service(transcription_filter_data *gf, obs_data *s)
 		static_cast<int>(obs_data_get_int(s, "nemo_chunk_ms")),
 		static_cast<int>(obs_data_get_int(s, "nemo_endpoint_ms")),
 		obs_data_get_bool(s, "nemo_punctuation"), obs_data_get_bool(s, "translate_cloud")};
-	if (locale(config.language).empty() || config.port < 1024 || config.port > 65535 ||
+	#ifdef LOCALVOCAL_MANAGED_ASR
+	config.managed = read_managed_options(s, "nemo");
+	const bool invalid_service = config.managed.enabled ? !valid_managed_options(config.managed) :
+		(config.port < 1024 || config.port > 65535);
+#else
+	const bool invalid_service = config.port < 1024 || config.port > 65535;
+#endif
+	if (locale(config.language).empty() || invalid_service ||
 	    !valid_chunk(config.chunk) || config.endpoint < 200 || config.endpoint > 2000 ||
 	    obs_data_get_bool(s, "whisper_translate") ||
 	    (obs_data_get_bool(s, "translate") &&

@@ -264,6 +264,10 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 				discard_audio_input_locked(gf);
 			if (!gf->transcribe_running.load() && gf->whisper_context == nullptr)
 				return audio;
+#ifdef LOCALVOCAL_MANAGED_ASR
+			if (gf->transcribe_running.load() && !gf->transcribe_service_ready.load())
+				return audio; // No queued microphone audio while a managed service starts.
+#endif
 #else
 			if (gf->whisper_context == nullptr)
 				return audio;

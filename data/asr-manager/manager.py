@@ -210,6 +210,8 @@ def extract(archive, target, max_size=MAX_EXPANDED):
     else:
         with tarfile.open(archive, "r:gz") as tar:
             for item in tar:
+                if item.isdir() and item.name in (".", "./"):
+                    continue
                 archive_path(target, item.name)
                 if item.isdir():
                     continue
@@ -543,7 +545,7 @@ def serve(args, root):
                 exe = one(target / "runtime", "nemo-speech.exe")
                 cmd = [str(exe), "serve", "--host", "127.0.0.1", "--port", str(port),
                        "--asr.model.path", str(target / MODELS[args.model][1]),
-                       "--asr.model.name", model_id, "--gpu", str(args.gpu if args.device != "cpu" else -1),
+                       "--asr.model.name", model_id, "--device", ("cpu" if args.device == "cpu" else args.device + ":" + str(args.gpu)),
                        "--endpointing", "--stop-history-eou-ms", str(args.endpoint),
                        "--asr.streaming.rnnt_right_context", str(args.right_context)]
                 cwd = exe.parent

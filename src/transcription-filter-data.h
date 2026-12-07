@@ -35,6 +35,9 @@
 #ifdef ENABLE_TRANSCRIBE_CPP
 #include "asr/transcribe-contract.h"
 #endif
+#ifdef LOCALVOCAL_MANAGED_ASR
+#include "asr/managed-asr.h"
+#endif
 
 #define MAX_PREPROC_CHANNELS 10
 #define MAX_WEBVTT_TRACKS 5
@@ -250,6 +253,10 @@ struct transcription_filter_data {
 #ifdef ENABLE_TRANSCRIBE_CPP
 	std::atomic<bool> transcribe_running{false}, transcribe_muted{false};
 	localvocal::asr::TranscribeConfig transcribe_config;
+#ifdef LOCALVOCAL_MANAGED_ASR
+	localvocal::asr::ManagedOptions transcribe_managed_options;
+	std::atomic<bool> transcribe_service_ready{false};
+#endif
 	std::chrono::steady_clock::time_point transcribe_retry_after{};
 	uint64_t transcribe_request_id = 0;
 #endif

@@ -21,6 +21,8 @@ int main()
 		check(!valid_transcribe_id("bad\r\n"), "reject header injection");
 		check(valid_transcribe_commit("60f6f85") && !valid_transcribe_commit("60f6"), "pin");
 		check(!valid_transcribe_commit("abcdef1"), "wrong runtime");
+		check(valid_transcribe_commit("af4ea6d", true) && !valid_transcribe_commit("af4ea6d") &&
+		      !valid_transcribe_commit("60f6f85", true), "separate managed/manual release pins");
 		const float pcm[] = {-2.0f, 0.0f, 2.0f, std::numeric_limits<float>::quiet_NaN()};
 		const auto bytes = pcm16le(pcm, 4);
 		check(bytes.size() == 8, "byte count");

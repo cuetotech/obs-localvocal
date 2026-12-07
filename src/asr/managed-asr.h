@@ -12,6 +12,11 @@ struct ManagedOptions {
     bool enabled = false;
     std::string backend, model, device, device_id;
     int gpu = 0, right_context = 1, endpoint = 800;
+    bool operator==(const ManagedOptions &other) const {
+        return enabled == other.enabled && backend == other.backend && model == other.model &&
+            device == other.device && device_id == other.device_id && gpu == other.gpu &&
+            right_context == other.right_context && endpoint == other.endpoint;
+    }
 };
 ManagedOptions read_managed_options(obs_data *settings, const std::string &backend);
 bool valid_managed_options(const ManagedOptions &options);

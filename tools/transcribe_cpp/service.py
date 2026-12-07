@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 PIN = "60f6f8598257a6918ca54c8c703817e2b7ea85cf"
+MANAGED_RELEASE_PIN = "af4ea6d44ebf23ab6b70b6d698b8bb50d2ec3982"
 MAX_BYTES = 30 * 16000 * 2
 MAX_TEXT = 8192
 
@@ -135,10 +136,12 @@ def main():
     p.add_argument("--device", choices=("cpu", "cuda", "vulkan"), default="cpu")
     p.add_argument("--device-id", help="Exact device UUID or hardware ID if multiple match")
     p.add_argument("--list-devices", action="store_true")
+    p.add_argument("--managed-release", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args()
     import transcribe_cpp as tc
     commit = tc.native_commit()
-    if len(commit) < 7 or not PIN.startswith(commit):
+    pin = MANAGED_RELEASE_PIN if args.managed_release else PIN
+    if len(commit) < 7 or not pin.startswith(commit):
         p.error("native runtime commit does not match the pinned source checkout")
     devices = tc.backends()
     if args.list_devices:
