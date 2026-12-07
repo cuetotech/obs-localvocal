@@ -216,7 +216,13 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 
 #ifdef LOCALVOCAL_NEMO_ASR
 	if (gf->nemo_selected.load()) {
-		if (!gf->nemo_accept_audio.load())
+		// Update mute state even before the service connects; do not spin
+		// through new sessions while the source is intentionally muted.
+		auto *parent = obs_filter_get_parent(gf->context);
+		const bool muted = !gf->process_while_muted && parent && obs_source_muted(parent);
+		if (!gf->nemo_muted.exchange(muted) && muted)
+			gf->nemo_input_gap = true;
+		if (muted || !gf->nemo_accept_audio.load())
 			return audio;
 	} else
 #endif
@@ -243,7 +249,7 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 	{
 		std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex); // scoped lock
 #ifdef LOCALVOCAL_NEMO_ASR
-		if (gf->nemo_selected.load() && !gf->nemo_accept_audio.load())
+		if (gf->nemo_selected.load() && (!gf->nemo_accept_audio.load() || gf->nemo_muted.load()))
 			return audio;
 #endif
 		// push back current audio data to input deque
@@ -850,6 +856,7 @@ void transcription_filter_update(void *data, obs_data_t *s)
 		shutdown_whisper_thread(gf);
 		localvocal::asr::clear_nemo_input(gf);
 		if (switching) {
+			gf->nemo_muted = false;
 			gf->vad.reset();
 			gf->whisper_model_file_currently_loaded.clear();
 			clear_current_caption(gf);

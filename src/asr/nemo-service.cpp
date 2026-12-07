@@ -126,7 +126,7 @@ bool serve_session(transcription_filter_data *gf, const Config &config)
 	clear_nemo_input(gf);
 	const auto generation = gf->caption_generation.load();
 	const auto epoch = config.cloud ? localvocal_nemo_pause_epoch() : UINT64_MAX;
-	if (!gf->nemo_running.load() || !gf->active.load()) return true;
+	if (!gf->nemo_running.load() || !gf->active.load() || gf->nemo_muted.load()) return true;
 	gf->nemo_accept_audio = true;
 	obs_log(LOG_INFO, "NeMo ASR connected: %s, transport=%d ms, endpoint=%d ms",
 		config.language.c_str(), config.chunk, config.endpoint);
@@ -138,10 +138,13 @@ bool serve_session(transcription_filter_data *gf, const Config &config)
 	QElapsedTimer audio_idle;
 	audio_idle.start();
 	while (gf->nemo_running.load() && gf->active.load()) {
-		if (gf->clear_buffers.exchange(false) || gf->nemo_input_gap.exchange(false)) {
+		if (gf->clear_buffers.exchange(false) || gf->nemo_input_gap.exchange(false) ||
+		    gf->nemo_muted.load()) {
 			gf->nemo_accept_audio = false;
 			clear_current_caption(gf);
-			obs_log(LOG_WARNING, "NeMo ASR input discontinuity; discarded old stream");
+			const auto overflows = gf->audio_overflow_events.load();
+			obs_log(LOG_WARNING, "NeMo ASR input discontinuity; discarded old stream; audio_overflow_events=%llu",
+				static_cast<unsigned long long>(overflows));
 			return true;
 		}
 		if (gf->caption_generation.load() != generation ||
@@ -232,7 +235,7 @@ bool serve_session(transcription_filter_data *gf, const Config &config)
 void run(transcription_filter_data *gf, Config config)
 {
 	while (gf->nemo_running.load()) {
-		if (!gf->active.load()) {
+		if (!gf->active.load() || gf->nemo_muted.load()) {
 			clear_nemo_input(gf);
 			retry_delay(gf);
 			continue;

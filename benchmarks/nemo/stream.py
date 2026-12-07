@@ -67,12 +67,14 @@ async def replay(ref, path, args):
                     sent = next_sent
                     await asyncio.wait_for(ws.send(pcm), 2)
                 committed = True
-                await ws.send('{"type":"input_audio_buffer.commit"}')
+                await asyncio.wait_for(ws.send('{"type":"input_audio_buffer.commit"}'), 2)
 
             async def receiver():
                 nonlocal previous_final
                 while True:
-                    event = json.loads(await asyncio.wait_for(ws.recv(), 15))
+                    # Silence can legitimately produce no events for minutes.
+                    # Bound completion after commit, not the live silent interval.
+                    event = json.loads(await ws.recv())
                     received = round((time.monotonic() - origin) * 1000)
                     kind = event.get("type")
                     if kind == "error":
@@ -98,7 +100,12 @@ async def replay(ref, path, args):
                                        "after_commit": committed, "words": event.get("words", [])})
             tasks = [asyncio.create_task(sender()), asyncio.create_task(receiver())]
             try:
-                await asyncio.gather(*tasks)
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                if tasks[1] in done and not committed:
+                    await tasks[1]
+                    raise ValueError("service committed before replay finished")
+                await tasks[0]
+                await asyncio.wait_for(tasks[1], 15)
             finally:
                 for task in tasks:
                     if not task.done():

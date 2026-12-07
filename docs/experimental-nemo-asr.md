@@ -88,7 +88,9 @@ reused. F7/F8 only changes the cloud gate; the socket session is invalidated
 on pause transitions to reject delayed speech and the model stays warm in
 the service. No microphone mute. Partial deltas never reach cloud calls.
 There may be short audio loss during settings changes/reconnects; report it
-rather than replay stale audio. On failure mic passes through and a warning
+rather than replay stale audio. New NeMo diagnostics avoid credentials and
+raw speech; inherited LocalVocal transcript/regex/debug logging may still
+contain private text. Keep raw logs local. On failure mic passes through and a warning
 is logged; no silent Whisper fallback. Confirm source output and cloud
 context after switching; baseline context policy is unchanged.
 
