@@ -48,3 +48,19 @@ For a service review, upload the JSONL file and the usual OBS log privately.
 Compare provider/model, caption completion timing, presentation outcomes and
 group membership directly. CI includes parser/writer fixture tests; physical OBS
 validation is required before treating capture as operational.
+
+### F7/F8 context policy (candidate)
+
+F7 invalidates pending/in-flight cloud work and presentation generation. The
+existing rolling source context (at most three prior finalized segments are
+sent) can survive a pause shorter than 120 seconds for the same active filter,
+provider and discourse. This is a proposed conservative default for Scripture
+reading; no new operator control or deliberate waiting. Repeated F7 does not
+extend the window. Direction/source enable changes, settings, recording/session
+resets and discontinuities invalidate history; extended pauses expire it.
+F8 opens the gate after cancelling stale work; captured audio is tagged with a
+pause epoch so paused and pre-pause audio cannot be submitted after resume.
+Queued PCM is discarded at pause boundaries, but the Whisper model and
+microphone remain unchanged. Recognition can continue during the pause.
+The 120-second policy requires operator acceptance; it is not a proven fix for
+an individual semantic error.

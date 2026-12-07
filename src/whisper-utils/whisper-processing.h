@@ -29,6 +29,7 @@ struct DetectionResultWithText {
 	std::string language;
 	int64_t audit_asr_inference_ms = -1;
 	int64_t audit_asr_audio_ms = -1;
+	uint64_t translation_pause_epoch = UINT64_MAX;
 };
 
 void whisper_loop(void *data);

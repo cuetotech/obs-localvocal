@@ -38,6 +38,7 @@ int get_data_from_buf_and_resample(transcription_filter_data *gf)
 			return 1;
 		}
 		gf->asr_batch_generation = gf->caption_generation.load();
+		gf->asr_batch_pause_epoch = gf->audio_pause_epoch;
 		for (size_t c = 0; c < gf->channels; ++c) {
 			memset(gf->copy_buffers[c], 0, gf->frames * sizeof(float));
 			deque_pop_front(&gf->input_buffers[c], gf->copy_buffers[c],

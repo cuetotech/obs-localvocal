@@ -24,6 +24,7 @@
 #include "whisper-utils/silero-vad-onnx.h"
 #include "whisper-utils/whisper-processing.h"
 #include "whisper-utils/audio-timing.h"
+#include "translation-hotkey-policy.h"
 #include "whisper-utils/token-buffer-thread.h"
 #include "translation/cloud-translation/translation-cloud.h"
 #include "translation/cloud-translation/sermon-context.h"
@@ -140,6 +141,10 @@ struct transcription_filter_data {
 	struct deque info_buffer = {};
 	struct deque input_buffers[MAX_PREPROC_CHANNELS] = {};
 	std::atomic<bool> clear_buffers{false};
+	bool audio_reset_clears_context = false; // whisper_buf_mutex; never downgrade a real reset
+	uint64_t audio_pause_epoch = 0; // whisper_buf_mutex
+	uint64_t asr_batch_pause_epoch = 0; // ASR thread
+	std::atomic<bool> cloud_audio_epoch_enabled{false};
 	localvocal::AudioPacketClock audio_packet_clock; // whisper_buf_mutex
 	localvocal::ResampledSampleClock resampled_clock; // ASR thread only
 	uint64_t asr_batch_generation = 0; // captured with PCM under whisper_buf_mutex
@@ -197,6 +202,7 @@ struct transcription_filter_data {
 	bool translate_cloud = false;
 	CloudTranslatorConfig translate_cloud_config;
 	localvocal::RollingSpeechContext openai_speech_context;
+	localvocal::PauseContextWindow pause_context_window; // cloud_mutex
 	std::string openai_context_source_language;
 	int openai_context_sentences = 0;
 	std::shared_ptr<OpenAIUsageTracker> openai_usage =
@@ -304,7 +310,8 @@ struct transcription_filter_data {
 
 // The caller owns whisper_buf_mutex. Retain the epoch unless starting a new
 // recording/settings time origin. The ASR thread resets the resampler and VAD.
-inline void discard_audio_input_locked(transcription_filter_data *gf, bool new_origin = false)
+inline void discard_audio_input_locked(transcription_filter_data *gf, bool new_origin = false,
+					 bool reset_context = true)
 {
 	for (size_t c = 0; c < gf->channels; ++c)
 		deque_pop_front(&gf->input_buffers[c], nullptr, gf->input_buffers[c].size);
@@ -314,6 +321,7 @@ inline void discard_audio_input_locked(transcription_filter_data *gf, bool new_o
 	else
 		gf->audio_packet_clock.break_continuity();
 	++gf->caption_generation;
+	gf->audio_reset_clears_context |= reset_context;
 	gf->clear_buffers = true;
 }
 

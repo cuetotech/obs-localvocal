@@ -384,6 +384,7 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 		static_cast<long long>(inference_result.audit_asr_inference_ms),
 		static_cast<long long>(inference_result.audit_asr_audio_ms),
 		static_cast<unsigned long long>(*source_span), vad_state != VAD_STATE_PARTIAL);
+	inference_result.translation_pause_epoch = gf->asr_batch_pause_epoch;
 	set_text_callback(inference_start_ts, gf, inference_result, generation);
 
 	if (gf->enable_audio_chunks_callback && vad_state != VAD_STATE_PARTIAL &&
@@ -427,16 +428,36 @@ void whisper_loop(void *data)
 			}
 		}
 
-		if (gf->clear_buffers.exchange(false)) {
+		bool reset_audio = false, reset_context = false;
+		{
+			std::lock_guard<std::mutex> audio_lock(gf->whisper_buf_mutex);
+			reset_audio = gf->clear_buffers.exchange(false);
+			if (reset_audio) {
+				reset_context = gf->audio_reset_clears_context;
+				gf->audio_reset_clears_context = false;
+			}
+		}
+		if (reset_audio) {
 			deque_pop_front(&gf->resampled_buffer, nullptr, gf->resampled_buffer.size);
 			deque_pop_front(&gf->whisper_buffer, nullptr, gf->whisper_buffer.size);
 			current_vad_state = {false, 0, 0, 0};
 			if (!reset_asr_resampler(gf)) {
-				gf->clear_buffers = true;
+				{
+					std::lock_guard<std::mutex> audio_lock(gf->whisper_buf_mutex);
+					gf->audio_reset_clears_context |= reset_context;
+					gf->clear_buffers = true;
+				}
 				std::this_thread::sleep_for(std::chrono::milliseconds(50));
 				continue;
 			}
-			clear_current_caption(gf);
+			if (reset_context)
+				clear_current_caption(gf);
+			else {
+				// Pause-only PCM reset must not erase the retained cloud discourse.
+				// Do not let recognized paused speech remain in the Whisper prompt.
+				std::lock_guard<std::mutex> settings_lock(gf->settings_mutex);
+				gf->last_transcription_sentence.clear();
+			}
 		}
 
 		if (gf->vad_mode == VAD_MODE_HYBRID) {

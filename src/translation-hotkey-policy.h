@@ -1,11 +1,49 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <optional>
 #include <cstring>
 #include <string>
 #include <vector>
 
 namespace localvocal {
+
+// One global epoch encodes the cloud gate (odd = paused). Every actual transition
+// invalidates the captured audio epoch; repeated selection is idempotent.
+inline bool pause_epoch_is_paused(uint64_t epoch) noexcept { return (epoch & 1U) != 0; }
+inline bool cloud_audio_epoch_matches(uint64_t captured, uint64_t current) noexcept
+{
+	return captured == current && !pause_epoch_is_paused(current);
+}
+// Candidate policy: two minutes covers a short Scripture interruption without
+// keeping stale discourse across a service break. No extra operator control.
+class PauseContextWindow {
+public:
+	using Clock = std::chrono::steady_clock;
+	static constexpr auto maximum_pause = std::chrono::seconds(120);
+	void invalidate() noexcept { started_.reset(); }
+	void begin(Clock::time_point now, bool eligible) noexcept
+	{
+		if (!eligible)
+			invalidate();
+		else if (!started_)
+			started_ = now;
+	}
+	bool expired(Clock::time_point now) const noexcept
+	{
+		return started_ && (now < *started_ || now - *started_ >= maximum_pause);
+	}
+	bool resume(Clock::time_point now, bool eligible) noexcept
+	{
+		const bool keep = eligible && started_ && !expired(now);
+		invalidate();
+		return keep;
+	}
+private:
+	std::optional<Clock::time_point> started_;
+};
 
 // Runtime pause is independent from mic mute, filter enablement and Whisper.
 inline bool cloud_submission_allowed(bool cloud_enabled, bool paused, bool nonempty_input)

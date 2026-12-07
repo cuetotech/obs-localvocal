@@ -18,7 +18,7 @@
 
 namespace {
 
-std::atomic<bool> cloud_paused{false};
+std::atomic<uint64_t> cloud_pause_epoch{0};
 std::mutex filters_mutex;
 std::unordered_set<transcription_filter_data *> filters;
 obs_hotkey_id pause_hotkey = OBS_INVALID_HOTKEY_ID;
@@ -41,20 +41,43 @@ void add_output(std::vector<std::string> &names, const std::string &name)
 		names.push_back(name);
 }
 
-std::vector<std::string> collect_outputs_locked(bool cancel_pending)
+std::vector<std::string> collect_outputs_locked(bool transition, bool paused = false)
 {
 	std::vector<std::string> names;
+	const auto now = localvocal::PauseContextWindow::Clock::now();
 	for (auto *gf : filters) {
 		std::lock_guard<std::mutex> cloud_lock(gf->cloud_mutex);
 		if (!gf->translate_cloud)
 			continue;
 		add_output(names, gf->translate_cloud_output);
-		if (cancel_pending) {
-			// Keep Whisper hot and all saved provider/configuration settings intact.
-			gf->cloud_pipeline.reset();
+		if (!transition)
+			continue;
+		const bool eligible = gf->context && obs_source_enabled(gf->context) &&
+			(gf->translate_cloud_config.provider == "openai" ||
+			 gf->translate_cloud_config.provider == "compatible") &&
+			gf->openai_context_sentences > 0;
+		// Cancel pending and published work on both transitions. Never reuse
+		// presentation/cache generations, even when semantic history survives.
+		gf->cloud_pipeline.reset();
+		if (paused)
+			gf->pause_context_window.begin(now, eligible);
+		else if (!gf->pause_context_window.resume(now, eligible)) {
 			gf->openai_speech_context.clear();
 			gf->openai_context_source_language.clear();
 		}
+		if (!eligible) {
+			gf->openai_speech_context.clear();
+			gf->openai_context_source_language.clear();
+		}
+		{
+			std::lock_guard<std::mutex> audio_lock(gf->whisper_buf_mutex);
+			discard_audio_input_locked(gf, false, false);
+		}
+		obs_log(LOG_INFO, "Translation %s: filter=%llu retained_context=%zu (limit 120 seconds)",
+			paused ? "pause" : "resume",
+			static_cast<unsigned long long>(gf->audit_filter_instance),
+			(std::min)(gf->openai_speech_context.size(),
+				   static_cast<size_t>((std::max)(0, gf->openai_context_sentences))));
 	}
 	return names;
 }
@@ -124,8 +147,15 @@ void apply_cloud_pause(bool paused)
 		// Destruction first unregisters under this mutex; pointers stay alive
 		// while F7 invalidates queued/in-flight cloud presentations.
 		std::lock_guard<std::mutex> lock(filters_mutex);
-		cloud_paused.store(paused, std::memory_order_release);
-		outputs = collect_outputs_locked(paused);
+		const bool was_paused = localvocal::pause_epoch_is_paused(cloud_pause_epoch.load());
+		const bool transition = was_paused != paused;
+		// Close the gate before cancellation. Open it only after all filter
+		// contexts and pending work have been reconciled.
+		if (transition && paused)
+			cloud_pause_epoch.fetch_add(1);
+		outputs = collect_outputs_locked(transition, paused);
+		if (transition && !paused)
+			cloud_pause_epoch.fetch_add(1);
 	}
 	if (paused)
 		for (const auto &output : outputs)
@@ -171,7 +201,7 @@ void on_frontend_event(enum obs_frontend_event event, void *)
 	}
 	if ((event == OBS_FRONTEND_EVENT_FINISHED_LOADING ||
 	     event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED) &&
-	    cloud_paused.load(std::memory_order_acquire)) {
+	    localvocal::pause_epoch_is_paused(cloud_pause_epoch.load(std::memory_order_acquire))) {
 		std::vector<std::string> outputs;
 		{
 			std::lock_guard<std::mutex> lock(filters_mutex);
@@ -183,9 +213,14 @@ void on_frontend_event(enum obs_frontend_event event, void *)
 
 } // namespace
 
+uint64_t localvocal_translation_epoch()
+{
+	return cloud_pause_epoch.load(std::memory_order_acquire);
+}
+
 bool localvocal_translation_is_paused()
 {
-	return cloud_paused.load(std::memory_order_acquire);
+	return localvocal::pause_epoch_is_paused(localvocal_translation_epoch());
 }
 
 void localvocal_translation_filter_register(transcription_filter_data *gf)
@@ -195,7 +230,7 @@ void localvocal_translation_filter_register(transcription_filter_data *gf)
 	{
 		std::lock_guard<std::mutex> lock(filters_mutex);
 		filters.insert(gf);
-		if (cloud_paused.load(std::memory_order_acquire)) {
+		if (localvocal::pause_epoch_is_paused(cloud_pause_epoch.load(std::memory_order_acquire))) {
 			std::lock_guard<std::mutex> cloud_lock(gf->cloud_mutex);
 			gf->cloud_pipeline.reset();
 		}

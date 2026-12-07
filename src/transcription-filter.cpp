@@ -228,6 +228,14 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 		std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex); // scoped lock
 		if (!audio->frames || !gf->sample_rate || audio->frames > gf->frames)
 			return audio;
+		const auto pause_epoch = localvocal_translation_epoch();
+		if (gf->audio_pause_epoch != pause_epoch) {
+			// The first packet in a new pause epoch can never share an ASR
+			// segment with packets from the prior epoch.
+			if (gf->cloud_audio_epoch_enabled.load())
+				discard_audio_input_locked(gf, false, false);
+			gf->audio_pause_epoch = pause_epoch;
+		}
 		const auto packet = gf->audio_packet_clock.observe(audio->timestamp,
 			localvocal::steady_now_ns(), audio->frames, gf->sample_rate);
 		if (packet.discontinuity) {
@@ -237,6 +245,7 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 			deque_pop_front(&gf->info_buffer, nullptr, gf->info_buffer.size);
 			++gf->audio_discontinuities;
 			++gf->caption_generation;
+			gf->audio_reset_clears_context = true;
 			gf->clear_buffers = true;
 		}
 		// push back current audio data to input deque
@@ -268,6 +277,7 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 			if (dropped) {
 				++gf->audio_overflow_events;
 				++gf->caption_generation;
+				gf->audio_reset_clears_context = true;
 				gf->clear_buffers = true;
 			}
 		}
@@ -661,6 +671,7 @@ void transcription_filter_update(void *data, obs_data_t *s)
 				std::clamp<long long>(obs_data_get_int(s, "cloud_audit_retention_days"), 1, 90)));
 		gf->openai_speech_context.clear();
 		gf->openai_context_source_language.clear();
+		gf->pause_context_window.invalidate();
 		gf->sermon_mode = obs_data_get_bool(s, "sermon_mode");
 		gf->cloud_caption_options.readable = gf->sermon_mode;
 		gf->cloud_caption_options.adaptive_grouping =
@@ -679,6 +690,7 @@ void transcription_filter_update(void *data, obs_data_t *s)
 			std::clamp<long long>(obs_data_get_int(s, "english_max_age"), 6000, 30000));
 		gf->cloud_pipeline.configure(gf->cloud_caption_options);
 		gf->translate_cloud = obs_data_get_bool(s, "translate_cloud");
+		gf->cloud_audio_epoch_enabled.store(gf->translate_cloud);
 		// Also handle Cloud Translation being enabled after filter creation.
 		// Keep General transcription routing untouched.
 		if (localvocal::should_default_cloud_to_english(

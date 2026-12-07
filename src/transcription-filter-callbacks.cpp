@@ -100,13 +100,17 @@ std::string send_sentence_to_translation(const std::string &sentence,
 void send_sentence_to_cloud_translation_async(const std::string &sentence,
 					      transcription_filter_data *gf,
 					      const DetectionResultWithText &result,
-					      uint64_t possible_end_ts)
+					      uint64_t possible_end_ts, uint64_t expected_generation)
 {
 	std::lock_guard<std::mutex> lock(gf->cloud_mutex);
 	// F7 blocks new submissions while F8 resumes without resetting Whisper.
 	// The cloud mutex serializes this gate with pending-caption invalidation.
+	const auto pause_epoch = localvocal_translation_epoch();
 	if (!localvocal::cloud_submission_allowed(
-		    gf->translate_cloud, localvocal_translation_is_paused(), !sentence.empty()))
+		    gf->translate_cloud, localvocal::pause_epoch_is_paused(pause_epoch), !sentence.empty()) ||
+	    (expected_generation != UINT64_MAX && expected_generation != gf->caption_generation.load()) ||
+	    (result.translation_pause_epoch != UINT64_MAX &&
+	     !localvocal::cloud_audio_epoch_matches(result.translation_pause_epoch, pause_epoch)))
 		return;
 	auto config = gf->translate_cloud_config;
 	const auto target_language = gf->translate_cloud_target_language;
@@ -181,6 +185,8 @@ void send_sentence_to_cloud_translation_async(const std::string &sentence,
 	}
 	request.translate = [config, sentence, target_language,
 			     source_language](auto cancelled, long remaining_ms) mutable {
+		if (cancelled->load() || localvocal_translation_is_paused())
+			return std::string{};
 		config.cancelled = std::move(cancelled);
 		config.timeout_ms = std::min(5000L, remaining_ms);
 		// OpenAI already exposes cumulative counters on this filter's sole worker.
@@ -457,6 +463,13 @@ void drain_cloud_captions(transcription_filter_data *gf)
 {
 	std::lock_guard<std::mutex> settings_lock(gf->settings_mutex);
 	std::lock_guard<std::mutex> lock(gf->cloud_mutex);
+	if (gf->pause_context_window.expired(localvocal::PauseContextWindow::Clock::now())) {
+		gf->pause_context_window.invalidate();
+		gf->openai_speech_context.clear();
+		gf->openai_context_source_language.clear();
+		obs_log(LOG_INFO, "Translation pause context expired for filter %llu",
+			static_cast<unsigned long long>(gf->audit_filter_instance));
+	}
 	for (const auto &completed : gf->cloud_pipeline.take_completed()) {
 		output_text(gf, completed.context.result, completed.context.possible_end_ts,
 			    completed.text, completed.context.output_source, CLOUD_TRANSLATION,
@@ -541,7 +554,7 @@ void set_text_callback(uint64_t possible_end_ts, struct transcription_filter_dat
 				       gf->translate_cloud_output.c_str(), gf->translation_output.c_str());
 
 	if (should_translate_cloud)
-		send_sentence_to_cloud_translation_async(str_copy, gf, result, possible_end_ts);
+		send_sentence_to_cloud_translation_async(str_copy, gf, result, possible_end_ts, expected_generation);
 
 	if (should_translate_local) {
 		if (cloud_translation_overrides_local) {
@@ -873,6 +886,7 @@ void clear_current_caption(transcription_filter_data *gf_, bool reset_cloud)
 			gf_->cloud_pipeline.reset();
 			gf_->openai_speech_context.clear();
 			gf_->openai_context_source_language.clear();
+			gf_->pause_context_window.invalidate();
 		}
 		if (reset_cloud || !gf_->translate_cloud || gf_->text_source_name != cloud_output)
 			send_caption_to_source(gf_->text_source_name, "", gf_);
