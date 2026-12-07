@@ -52,10 +52,13 @@ class ProtocolTest(unittest.TestCase):
         for key, value, status in [("X-Somang-Token", "bad", 403),
             ("X-Somang-Model", "wrong", 409), ("X-Somang-Language", "auto", 422),
             ("X-Somang-Request", "bad", 400), ("Content-Type", "text/plain", 400)]:
-            self.assertEqual(self.post(**{key: value})[0], status)
-        self.assertEqual(self.post(b"x")[0], 413)
+            # The rejection must happen before reading any PCM. Do not queue an
+            # unread body, which can turn a valid HTTP rejection into a TCP reset
+            # on Windows when the server closes the socket.
+            self.assertEqual(self.post(None, **{"Content-Length": "4", key: value})[0], status)
+        self.assertEqual(self.post(None, **{"Content-Length": "1"})[0], 413)
         self.assertEqual(self.post(b"")[0], 413)
-        self.assertEqual(self.post(b"x", **{"Content-Length": str(MAX_BYTES + 2)})[0], 413)
+        self.assertEqual(self.post(None, **{"Content-Length": str(MAX_BYTES + 2)})[0], 413)
         self.assertFalse(self.calls)
 
     def test_locale(self):

@@ -320,10 +320,24 @@ def verify(root, backend, model, device):
     return target, receipt
 
 
+def clean_abandoned_stages(root, key):
+    # Called only under this profile's exclusive lease. A cancelled QProcess may
+    # leave an unactivated stage, but never a partially installed profile.
+    for stage in root.glob(".stage-" + key + "-*"):
+        if not stage.is_dir() or reparse(stage):
+            raise Failure("Unsafe abandoned package staging directory")
+        for directory, dirs, files in os.walk(stage, followlinks=False):
+            for name in dirs + files:
+                if reparse(Path(directory) / name):
+                    raise Failure("Unsafe abandoned staging contents")
+        shutil.rmtree(stage)
+
+
 def install(root, backend, model, device):
     key = profile(backend, model, device)
     target = root / key
     with lease(root, key, True):
+        clean_abandoned_stages(root, key)
         if target.exists():
             verify(root, backend, model, device)
             emit("Already installed and verified")
@@ -369,6 +383,7 @@ def install(root, backend, model, device):
 def remove(root, backend, model, device):
     key = profile(backend, model, device)
     with lease(root, key, True):
+        clean_abandoned_stages(root, key)
         target = root / key
         if target.exists():
             if reparse(target) or not target.is_dir():

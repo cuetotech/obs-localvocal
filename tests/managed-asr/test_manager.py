@@ -8,6 +8,9 @@ import zipfile
 import tarfile
 import io
 import sys
+import os
+import socket
+import time
 
 path = Path(__file__).resolve().parents[2] / "data/asr-manager/manager.py"
 spec = importlib.util.spec_from_file_location("manager", path)
@@ -82,6 +85,33 @@ class ManagedTests(unittest.TestCase):
                             self.fail("exclusive lease during active service")
             with m.lease(root,"profile",True):
                 pass
+
+    @unittest.skipUnless(os.name == "nt", "Windows TCP ownership")
+    def test_windows_listener_ownership(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            port = listener.getsockname()[1]
+            deadline = time.monotonic() + 3
+            while not m.owns_port(os.getpid(), port) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(m.owns_port(os.getpid(), port))
+            self.assertFalse(m.owns_port(0, port))
+
+    def test_abandoned_staging_cleanup_is_profile_scoped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stale = root / ".stage-nemo-0.3.1-cpu-abandoned"
+            other = root / ".stage-nemo-0.3.1-cuda-active"
+            installed = root / "nemo-0.3.1-cpu"
+            for folder in (stale, other, installed):
+                folder.mkdir()
+                (folder / "file").write_bytes(b"fixture")
+            with m.lease(root, "nemo-0.3.1-cpu", True):
+                m.clean_abandoned_stages(root, "nemo-0.3.1-cpu")
+            self.assertFalse(stale.exists())
+            self.assertTrue(other.exists())
+            self.assertTrue(installed.exists())
 
     def test_installed_file_manifest_detects_change(self):
         with tempfile.TemporaryDirectory() as directory:
