@@ -3,7 +3,7 @@ name: LocalVocal Windows NVIDIA - tested translation fixes
 on:
   workflow_dispatch:
   push:
-    branches: [build/nvidia-translation-20261023, feat/rtx4070-sermon-captions, feat/openai-responses-contextual-sermons, diagnostics/cuda-backend-loader-20261111, feat/openai-sermon-card-storage-model-20261115, feat/offline-model-library-20261119, feat/adaptive-captions-gemini-20261129, exp/transcribe-cpp-asr-20261206, feat/translation-subsystem-modernization-20261206]
+    branches: [build/nvidia-translation-20261023, feat/rtx4070-sermon-captions, feat/openai-responses-contextual-sermons, diagnostics/cuda-backend-loader-20261111, feat/openai-sermon-card-storage-model-20261115, feat/offline-model-library-20261119, feat/adaptive-captions-gemini-20261129, exp/transcribe-cpp-asr-20261206, feat/translation-subsystem-modernization-20261206, exp/nemo-speech-asr-20261206, exp/combined-asr-translation-20261206]
     paths:
       - '.github/workflows/build-nvidia.yml'
       - '.github/scripts/**'
@@ -12,6 +12,9 @@ on:
       - 'tests/download-qt/**'
       - 'tests/responses/**'
       - 'tools/transcribe_cpp/**'
+      - 'tools/nemo/**'
+      - 'benchmarks/nemo/**'
+      - 'tests/nemo-qt/**'
       - 'cmake/**'
       - 'CMakeLists.txt'
       - 'CMakePresets.json'
@@ -60,6 +63,11 @@ jobs:
           python -m unittest discover -s tools/transcribe_cpp -p test_service.py -v
           if ($LASTEXITCODE -ne 0) { throw 'transcribe.cpp protocol tests failed' }
 
+      - name: Test benchmark scoring (synthetic, no model)
+        run: |
+          python -m unittest discover -s benchmarks/nemo -p "test_*.py"
+          if ($LASTEXITCODE -ne 0) { throw 'Benchmark scoring fixture failed' }
+
       - name: Initialize Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
         with:
@@ -92,7 +100,16 @@ jobs:
       - name: Build Windows x64 NVIDIA
         run: |
           $env:ACCELERATION = 'nvidia'
-          ./.github/scripts/Build-Windows.ps1 -Target x64 -Configuration RelWithDebInfo -ExtraCmakeArgs @("-DCUSTOM_ONNXRUNTIME_URL=$env:ORT_ZIP_URL", "-DCUSTOM_ONNXRUNTIME_HASH=SHA256=$env:ORT_ZIP_SHA256", "-DENABLE_TRANSCRIBE_CPP=ON")
+          ./.github/scripts/Build-Windows.ps1 -Target x64 -Configuration RelWithDebInfo -ExtraCmakeArgs @("-DCUSTOM_ONNXRUNTIME_URL=$env:ORT_ZIP_URL", "-DCUSTOM_ONNXRUNTIME_HASH=SHA256=$env:ORT_ZIP_SHA256", "-DENABLE_TRANSCRIBE_CPP=ON", "-DENABLE_NEMO_ASR=ON")
+
+      - name: Verify experimental NeMo transport contract
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((Get-Content -Raw build_x64/CMakeCache.txt) -notmatch '(?m)^ENABLE_NEMO_ASR:BOOL=ON\s*$') { throw 'NeMo not configured' }
+          cmake --build build_x64 --config RelWithDebInfo --target localvocal_nemo_ws_tests
+          if ($LASTEXITCODE -ne 0) { throw 'NeMo transport fixture compile failed' }
+          & ./build_x64/nemo-tests/RelWithDebInfo/localvocal_nemo_ws_tests.exe
+          if ($LASTEXITCODE -ne 0) { throw 'NeMo transport fixture failed' }
 
       - name: Verify Responses API typed output and usage contract
         run: |
@@ -130,6 +147,7 @@ jobs:
           $project = Get-Content -Raw build_x64/obs-localvocal.vcxproj
           if (-not $project.Contains('POLYGLOT_WITH_CUDA')) { throw 'CT2 CUDA macro missing' }
           if (-not $project.Contains('ENABLE_TRANSCRIBE_CPP')) { throw 'Experimental ASR macro missing' }
+          if (-not $project.Contains('LOCALVOCAL_NEMO_ASR')) { throw 'NeMo ASR macro missing' }
           $names = @(Get-ChildItem release/RelWithDebInfo -Recurse -Filter '*.dll' | ForEach-Object Name)
           foreach ($required in @('obs-localvocal.dll', 'ctranslate2.dll', 'ggml-cuda.dll')) {
             if ($names -notcontains $required) { throw "Required library missing: $required" }
@@ -156,6 +174,7 @@ jobs:
             "Source: $env:GITHUB_SHA",
             "Run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID",
             'Configuration: Windows x64 NVIDIA RelWithDebInfo',
+            'Experimental transcribe.cpp and NeMo ASR adapters enabled; CT2 native translation worker included; external services/models not bundled.',
             'CUDA build selection and DLL presence checked; GPU inference and OBS runtime NOT tested by CI.'
           ) | Set-Content release/BUILDINFO.txt -Encoding utf8
 
@@ -209,5 +228,21 @@ jobs:
             release/SHA256SUMS.txt
             release/BUILDINFO.txt
             release/PACKAGE-MANIFEST.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload experimental ASR service setup and documentation
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LocalVocal-ASR-Sidecar-Setup-${{ github.sha }}
+          path: |
+            tools/transcribe_cpp/
+            tools/nemo/
+            benchmarks/nemo/
+            docs/experimental-transcribe-cpp-asr.md
+            docs/experimental-nemo-asr.md
+            docs/translation-subsystem-modernization.md
+            docs/combined-asr-translation-integration.md
+            release/BUILDINFO.txt
           if-no-files-found: error
           retention-days: 30

@@ -596,12 +596,21 @@ void set_text_callback(uint64_t possible_end_ts, struct transcription_filter_dat
 	std::lock_guard<std::mutex> settings_lock(gf->settings_mutex);
 	if (expected_generation != UINT64_MAX && expected_generation != gf->caption_generation)
 		return;
+#ifdef LOCALVOCAL_NEMO_ASR
+	if (gf->nemo_selected.load() &&
+	    (!gf->nemo_running.load() || gf->nemo_input_gap.load() || gf->clear_buffers.load() ||
+	     !gf->active.load() || gf->nemo_muted.load()))
+		return;
+#endif
 	DetectionResultWithText result = resultIn;
 
 	std::string str_copy = result.text;
 
 	// recondition the text - only if the output is not English
 	if (
+#ifdef LOCALVOCAL_NEMO_ASR
+	    gf->nemo_selected.load() ? result.language != "en" :
+#endif
 #ifdef ENABLE_TRANSCRIBE_CPP
 	    gf->transcribe_running.load() ? result.language != "en" :
 #endif
@@ -1025,6 +1034,13 @@ void media_pause_callback(void *data_, calldata_t *cd)
 	transcription_filter_data *gf_ = static_cast<struct transcription_filter_data *>(data_);
 	obs_log(gf_->log_level, "media_pause");
 	gf_->active = false;
+#ifdef LOCALVOCAL_NEMO_ASR
+	if (gf_->nemo_selected.load()) {
+		gf_->nemo_accept_audio = false;
+		gf_->nemo_input_gap = true;
+		reset_caption_state(gf_);
+	}
+#endif
 #ifdef ENABLE_TRANSCRIBE_CPP
 	if (gf_->transcribe_running.load())
 		reset_caption_state(gf_);

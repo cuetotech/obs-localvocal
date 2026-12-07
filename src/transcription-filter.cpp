@@ -33,6 +33,9 @@
 #include "whisper-utils/whisper-model-utils.h"
 #include "whisper-utils/whisper-utils.h"
 #include "whisper-utils/whisper-params.h"
+#ifdef LOCALVOCAL_NEMO_ASR
+#include "asr/nemo-service.h"
+#endif
 #include "translation/language_codes.h"
 #include "translation/cloud-translation/cloud-credentials.h"
 #include "translation/cloud-translation/openai-request.h"
@@ -205,9 +208,22 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 	}
 
 	if (!gf->active) {
+#ifdef LOCALVOCAL_NEMO_ASR
+		if (gf->nemo_selected.load()) gf->nemo_input_gap = true;
+#endif
 		return audio;
 	}
 
+#ifdef LOCALVOCAL_NEMO_ASR
+	if (gf->nemo_selected.load()) {
+		auto *parent = obs_filter_get_parent(gf->context);
+		const bool muted = !gf->process_while_muted && parent && obs_source_muted(parent);
+		if (!gf->nemo_muted.exchange(muted) && muted)
+			gf->nemo_input_gap = true;
+		if (muted || !gf->nemo_accept_audio.load())
+			return audio;
+	} else
+#endif
 	if (gf->whisper_context == nullptr
 #ifdef ENABLE_TRANSCRIBE_CPP
 	    && !gf->transcribe_running.load()
@@ -236,12 +252,23 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 
 	{
 		std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex); // scoped lock
-		#ifdef ENABLE_TRANSCRIBE_CPP
-		if (gf->transcribe_running.load() && gf->transcribe_muted.exchange(false))
-			discard_audio_input_locked(gf);
-		if (!gf->transcribe_running.load() && gf->whisper_context == nullptr)
-			return audio;
-		#endif
+#ifdef LOCALVOCAL_NEMO_ASR
+		if (gf->nemo_selected.load()) {
+			if (!gf->nemo_accept_audio.load() || gf->nemo_muted.load())
+				return audio;
+		} else
+#endif
+		{
+#ifdef ENABLE_TRANSCRIBE_CPP
+			if (gf->transcribe_running.load() && gf->transcribe_muted.exchange(false))
+				discard_audio_input_locked(gf);
+			if (!gf->transcribe_running.load() && gf->whisper_context == nullptr)
+				return audio;
+#else
+			if (gf->whisper_context == nullptr)
+				return audio;
+#endif
+		}
 		if (!audio->frames || !gf->sample_rate || audio->frames > gf->frames)
 			return audio;
 		const auto pause_epoch = localvocal_translation_epoch();
@@ -277,13 +304,20 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 		deque_push_back(&gf->info_buffer, &info, sizeof(info));
 		// Keep the live audio path bounded; trim complete packets and their paired metadata.
 		// Never wait for Google or caption dwell in this callback. Report gaps on the ASR thread.
-		if (gf->sermon_mode
+		bool bounded = gf->sermon_mode;
+		size_t backlog_seconds = 10;
 #ifdef ENABLE_TRANSCRIBE_CPP
-		    || gf->transcribe_running.load()
+		bounded = bounded || gf->transcribe_running.load();
 #endif
-		    ) {
+#ifdef LOCALVOCAL_NEMO_ASR
+		if (gf->nemo_selected.load()) {
+			bounded = true;
+			backlog_seconds = 2;
+		}
+#endif
+		if (bounded) {
 			const size_t limit =
-				static_cast<size_t>(gf->sample_rate) * 10 * sizeof(float);
+				static_cast<size_t>(gf->sample_rate) * backlog_seconds * sizeof(float);
 			bool dropped = false;
 			while (gf->input_buffers[0].size > limit &&
 			       gf->info_buffer.size >= sizeof(transcription_filter_audio_info)) {
@@ -413,6 +447,12 @@ void transcription_filter_update(void *data, obs_data_t *s)
 	struct transcription_filter_data *gf =
 		static_cast<struct transcription_filter_data *>(data);
 	std::unique_lock<std::mutex> settings_lock(gf->settings_mutex);
+#ifdef LOCALVOCAL_NEMO_ASR
+	if (gf->nemo_selected.load()) {
+		gf->nemo_accept_audio = false;
+		gf->nemo_running = false;
+	}
+#endif
 	++gf->caption_generation;
 	if (gf->native_pipeline)
 		gf->native_pipeline->reset();
@@ -881,6 +921,36 @@ void transcription_filter_update(void *data, obs_data_t *s)
 
 	// Reload joins the inference thread, whose callback also uses settings_mutex.
 	settings_lock.unlock();
+#ifdef LOCALVOCAL_NEMO_ASR
+	const bool select_nemo = localvocal::asr::backend_from_setting(
+		obs_data_get_string(s, "asr_backend")) == localvocal::asr::Backend::Nemo;
+	if (select_nemo) {
+		const bool switching = !gf->nemo_selected.exchange(true);
+		gf->nemo_accept_audio = false;
+		gf->model_callbacks->cancel(0);
+		shutdown_whisper_thread(gf);
+		localvocal::asr::clear_nemo_input(gf);
+		if (switching) {
+			gf->nemo_muted = false;
+			gf->vad.reset();
+			gf->whisper_model_file_currently_loaded.clear();
+			clear_current_caption(gf);
+		}
+		if (gf->context && (obs_source_enabled(gf->context) || gf->initial_creation)) {
+			if (gf->initial_creation) gf->active = true;
+			gf->initial_creation = false;
+			localvocal::asr::start_nemo_service(gf, s);
+		}
+		return;
+	}
+	if (gf->nemo_selected.load()) {
+		shutdown_whisper_thread(gf);
+		localvocal::asr::clear_nemo_input(gf);
+		gf->whisper_model_file_currently_loaded.clear();
+		clear_current_caption(gf);
+		gf->nemo_selected = false;
+	}
+#endif
 	if (gf->context != nullptr && (obs_source_enabled(gf->context) || gf->initial_creation)) {
 		#ifdef ENABLE_TRANSCRIBE_CPP
 		const std::string asr_backend = obs_data_get_string(s, "asr_backend");
@@ -1056,6 +1126,14 @@ void transcription_filter_deactivate(void *data)
 		static_cast<struct transcription_filter_data *>(data);
 	obs_log(gf->log_level, "filter deactivated");
 	gf->active = false;
+#ifdef LOCALVOCAL_NEMO_ASR
+	if (gf->nemo_selected.load()) {
+		gf->nemo_accept_audio = false;
+		gf->nemo_input_gap = true;
+		std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex);
+		discard_audio_input_locked(gf);
+	}
+#endif
 #ifdef ENABLE_TRANSCRIBE_CPP
 	if (gf->transcribe_running.load()) {
 		std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex);

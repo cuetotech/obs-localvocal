@@ -160,6 +160,15 @@ struct transcription_filter_data {
 	audio_resampler_t *resampler_to_whisper;
 	struct deque resampled_buffer = {};
 
+#ifdef LOCALVOCAL_NEMO_ASR
+	// One recognition worker and one audio queue per filter.
+	std::atomic<bool> nemo_selected{false};
+	std::atomic<bool> nemo_running{false};
+	std::atomic<bool> nemo_accept_audio{false};
+	std::atomic<bool> nemo_input_gap{false};
+	std::atomic<bool> nemo_muted{false};
+#endif
+
 	/* whisper */
 	std::string whisper_model_path;
 	struct whisper_context *whisper_context;

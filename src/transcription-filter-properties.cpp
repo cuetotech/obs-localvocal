@@ -178,6 +178,9 @@ bool translation_cloud_options_callback(obs_properties_t *props, obs_property_t 
 	return true;
 }
 
+#if defined(LOCALVOCAL_NEMO_ASR) || defined(ENABLE_TRANSCRIBE_CPP)
+static bool asr_backend_visibility(obs_properties_t *, obs_property_t *, obs_data_t *);
+#endif
 bool advanced_settings_callback(obs_properties_t *props, obs_property_t *property,
 				obs_data_t *settings)
 {
@@ -191,6 +194,9 @@ bool advanced_settings_callback(obs_properties_t *props, obs_property_t *propert
 	}
 	translation_options_callback(props, NULL, settings);
 	translation_cloud_options_callback(props, NULL, settings);
+#if defined(LOCALVOCAL_NEMO_ASR) || defined(ENABLE_TRANSCRIBE_CPP)
+	asr_backend_visibility(props, nullptr, settings);
+#endif
 	return true;
 }
 
@@ -295,38 +301,6 @@ void add_transcription_group_properties(obs_properties_t *ppts,
 	obs_properties_add_group(ppts, "transcription_group", MT_("transcription_group"),
 				 OBS_GROUP_NORMAL, transcription_group);
 
-	#ifdef ENABLE_TRANSCRIBE_CPP
-	auto *backend = obs_properties_add_list(transcription_group, "asr_backend",
-		"Recognition backend", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(backend, "Whisper (built in)", "whisper");
-	obs_property_list_add_string(backend, "transcribe.cpp (experimental local service)", "transcribe_cpp");
-	auto *lang = obs_properties_add_list(transcription_group, "transcribe_language",
-		"transcribe.cpp source language", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(lang, "Korean", "ko");
-	obs_property_list_add_string(lang, "English", "en");
-	obs_properties_add_int(transcription_group, "transcribe_port", "transcribe.cpp loopback port", 1024, 65535, 1);
-	obs_properties_add_text(transcription_group, "transcribe_model_id", "Expected service model ID", OBS_TEXT_DEFAULT);
-	obs_properties_add_path(transcription_group, "transcribe_token_file", "Local service token file",
-		OBS_PATH_FILE, "Token (*.txt)", nullptr);
-	obs_properties_add_int(transcription_group, "transcribe_timeout_ms", "Inference timeout (ms)", 1000, 10000, 500);
-	obs_properties_add_text(transcription_group, "transcribe_backend_info",
-		"Start the matching local service separately. Finalized segments only; Whisper model and decoding settings do not apply.",
-		OBS_TEXT_INFO);
-	obs_property_set_modified_callback(backend, [](obs_properties_t *props, obs_property_t *, obs_data_t *s) {
-		const bool selected = std::string(obs_data_get_string(s, "asr_backend")) == "transcribe_cpp";
-		for (const auto *key : {"transcribe_language", "transcribe_port", "transcribe_model_id",
-			"transcribe_token_file", "transcribe_timeout_ms", "transcribe_backend_info"})
-			if (auto *prop = obs_properties_get(props, key))
-				obs_property_set_visible(prop, selected);
-		for (const auto *key : {"whisper_model_path", "manage_whisper_models", "no_installed_models"})
-			if (auto *prop = obs_properties_get(props, key))
-				obs_property_set_visible(prop, !selected);
-		if (auto *prop = obs_properties_get(props, "whisper_model_path_external"))
-			obs_property_set_visible(prop, !selected &&
-				std::string(obs_data_get_string(s, "whisper_model_path")) == "!!!external!!!");
-		return true;
-	});
-	#endif
 
 	// Only locally installed Whisper models belong in the live selector.
 	// The offline, searchable catalog is accessed through Manage Models.
@@ -1075,6 +1049,77 @@ void add_sermon_caption_properties(obs_properties_t *ppts, transcription_filter_
 		OBS_TEXT_INFO);
 }
 
+#if defined(LOCALVOCAL_NEMO_ASR) || defined(ENABLE_TRANSCRIBE_CPP)
+static bool asr_backend_visibility(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
+{
+	const std::string selected = obs_data_get_string(settings, "asr_backend");
+	const bool whisper = selected.empty() || selected == "whisper";
+	const bool nemo = selected == "nemo";
+	const bool transcribe = selected == "transcribe_cpp";
+	const bool advanced = obs_data_get_int(settings, "advanced_settings_mode") == 1;
+	const auto visible = [props](const char *name, bool show) {
+		if (auto *property = obs_properties_get(props, name))
+			obs_property_set_visible(property, show);
+	};
+	visible("nemo_options", nemo);
+	visible("transcribe_options", transcribe);
+	visible("transcription_group", whisper);
+	visible("backend_group", whisper);
+	visible("whisper_params_group", whisper && advanced);
+	visible("partial_group", whisper && advanced);
+	visible("whisper_language_select", !transcribe);
+	for (const auto *key : {"vad_mode", "vad_threshold", "duration_filter_threshold", "segment_duration"})
+		visible(key, !nemo);
+	return true;
+}
+
+static void add_asr_backend_properties(obs_properties_t *props)
+{
+	auto *selector = obs_properties_add_list(props, "asr_backend", "Speech recognition backend",
+		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(selector, "Whisper.cpp (default)", "whisper");
+#ifdef ENABLE_TRANSCRIBE_CPP
+	obs_property_list_add_string(selector, "transcribe.cpp (experimental local service)", "transcribe_cpp");
+	{
+	auto *group = obs_properties_create();
+	obs_properties_add_group(props, "transcribe_options", "transcribe.cpp experimental", OBS_GROUP_NORMAL, group);
+	auto *lang = obs_properties_add_list(group, "transcribe_language",
+		"transcribe.cpp source language", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(lang, "Korean", "ko");
+	obs_property_list_add_string(lang, "English", "en");
+	obs_properties_add_int(group, "transcribe_port", "transcribe.cpp loopback port", 1024, 65535, 1);
+	obs_properties_add_text(group, "transcribe_model_id", "Expected service model ID", OBS_TEXT_DEFAULT);
+	obs_properties_add_path(group, "transcribe_token_file", "Local service token file",
+		OBS_PATH_FILE, "Token (*.txt)", nullptr);
+	obs_properties_add_int(group, "transcribe_timeout_ms", "Inference timeout (ms)", 1000, 10000, 500);
+	obs_properties_add_text(group, "transcribe_backend_info",
+		"Start the matching local service separately. Finalized segments only; Whisper model and decoding settings do not apply.",
+		OBS_TEXT_INFO);
+
+	obs_property_set_visible(obs_properties_get(props, "transcribe_options"), false);
+	}
+#endif
+#ifdef LOCALVOCAL_NEMO_ASR
+	obs_property_list_add_string(selector, "NeMo-Speech.cpp (experimental local service)", "nemo");
+	{
+	auto *group = obs_properties_create();
+	obs_properties_add_group(props, "nemo_options", "NeMo-Speech.cpp experimental", OBS_GROUP_NORMAL, group);
+	obs_properties_add_text(group, "nemo_model_info",
+		"Nemotron 3.5 ASR Streaming 0.6B Q8, loaded by the separately started local service. "
+		"Choose Korean or English in General > Language. See docs/experimental-nemo-asr.md.", OBS_TEXT_INFO);
+	obs_properties_add_int(group, "nemo_port", "Loopback service port", 1024, 65535, 1);
+	auto *chunk = obs_properties_add_list(group, "nemo_chunk_ms", "PCM transport chunk (ms)", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	for (int ms : {80, 160, 320, 560})
+		obs_property_list_add_int(chunk, std::to_string(ms).c_str(), ms);
+	obs_properties_add_int_slider(group, "nemo_endpoint_ms", "Endpoint silence (ms)", 200, 2000, 50);
+	obs_properties_add_bool(group, "nemo_punctuation", "Automatic punctuation");
+	obs_property_set_visible(obs_properties_get(props, "nemo_options"), false);
+	}
+#endif
+	obs_property_set_modified_callback(selector, asr_backend_visibility);
+}
+#endif
+
 obs_properties_t *transcription_filter_properties(void *data)
 {
 	struct transcription_filter_data *gf =
@@ -1091,6 +1136,9 @@ obs_properties_t *transcription_filter_properties(void *data)
 	obs_property_list_add_int(advanced_settings, MT_("advanced_mode"), 1);
 	obs_property_set_modified_callback(advanced_settings, advanced_settings_callback);
 
+#if defined(LOCALVOCAL_NEMO_ASR) || defined(ENABLE_TRANSCRIBE_CPP)
+	add_asr_backend_properties(ppts);
+#endif
 	add_general_group_properties(ppts);
 	add_sermon_caption_properties(ppts, gf);
 	add_whisper_backend_group_properties(ppts, gf);
@@ -1106,6 +1154,15 @@ obs_properties_t *transcription_filter_properties(void *data)
 	add_logging_group_properties(ppts);
 	add_partial_group_properties(ppts);
 	add_whisper_params_group_properties(ppts);
+#if defined(LOCALVOCAL_NEMO_ASR) || defined(ENABLE_TRANSCRIBE_CPP)
+	if (gf && gf->context) {
+		obs_data_t *settings = obs_source_get_settings(gf->context);
+		if (settings) {
+			asr_backend_visibility(ppts, nullptr, settings);
+			obs_data_release(settings);
+		}
+	}
+#endif
 
 	// Add a informative text about the plugin
 	obs_properties_add_text(
@@ -1135,8 +1192,16 @@ void transcription_filter_defaults(obs_data_t *s)
 	obs_data_set_default_bool(s, "log_words", false);
 	obs_data_set_default_bool(s, "caption_to_stream", false);
 	obs_data_set_default_string(s, "whisper_model_path", "Whisper Tiny English (74Mb)");
-#ifdef ENABLE_TRANSCRIBE_CPP
+#if defined(LOCALVOCAL_NEMO_ASR) || defined(ENABLE_TRANSCRIBE_CPP)
 	obs_data_set_default_string(s, "asr_backend", "whisper");
+#endif
+#ifdef LOCALVOCAL_NEMO_ASR
+	obs_data_set_default_int(s, "nemo_port", 8080);
+	obs_data_set_default_int(s, "nemo_chunk_ms", 160);
+	obs_data_set_default_int(s, "nemo_endpoint_ms", 800);
+	obs_data_set_default_bool(s, "nemo_punctuation", true);
+#endif
+#ifdef ENABLE_TRANSCRIBE_CPP
 	obs_data_set_default_string(s, "transcribe_language", "ko");
 	obs_data_set_default_int(s, "transcribe_port", 8767);
 	obs_data_set_default_string(s, "transcribe_model_id", "sensevoice-q8");

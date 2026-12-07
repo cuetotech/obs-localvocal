@@ -11,6 +11,7 @@ option(ENABLE_TRANSCRIBE_CPP "Enable experimental local transcribe.cpp sidecar A
 option(ENABLE_DOWNLOAD_TESTS "Build isolated Qt/curl model download tests" OFF)
 option(ENABLE_RESPONSE_TESTS "Build Responses API parser contract tests" OFF)
 option(ENABLE_WEBVTT "Enable WebVTT embedding" ON)
+option(ENABLE_NEMO_ASR "Experimental loopback NeMo streaming ASR (Windows x64)" OFF)
 
 option(USE_SYSTEM_CURL "Use system cURL" OFF)
 option(USE_SYSTEM_ICU "Use system ICU" OFF)
@@ -221,6 +222,17 @@ target_sources(
 if(ENABLE_TRANSCRIBE_CPP)
   target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE ENABLE_TRANSCRIBE_CPP)
   target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/asr/transcribe-client.cpp)
+endif()
+
+if(ENABLE_NEMO_ASR)
+  if(NOT WIN32 OR NOT ENABLE_QT OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "ENABLE_NEMO_ASR requires Windows x64 and Qt")
+  endif()
+  find_package(Qt6 REQUIRED COMPONENTS Network)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Network)
+  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE LOCALVOCAL_NEMO_ASR)
+  target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/asr/nemo-service.cpp)
+  add_subdirectory(tests/nemo-qt)
 endif()
 
 add_subdirectory(src/translation/cloud-translation)
