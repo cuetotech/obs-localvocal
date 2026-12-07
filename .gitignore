@@ -28,3 +28,8 @@
 
 # Exclude CMake build number cache
 /cmake/.CMakeBuildNumber
+
+# Private benchmark recordings, references and results (never commit).
+/benchmarks/nemo/private/
+/benchmarks/nemo/results/
+/benchmarks/nemo/__pycache__/

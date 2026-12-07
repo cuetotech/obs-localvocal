@@ -197,6 +197,7 @@ if(ENABLE_NEMO_ASR)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Network)
   target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE LOCALVOCAL_NEMO_ASR)
   target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/asr/nemo-service.cpp)
+  add_subdirectory(tests/nemo-qt)
 endif()
 
 add_subdirectory(src/translation/cloud-translation)
