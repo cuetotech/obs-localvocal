@@ -66,34 +66,104 @@ void audio_chunk_callback(struct transcription_filter_data *gf, const float *pcm
 	// stub
 }
 
-std::string send_sentence_to_translation(const std::string &sentence,
-					 struct transcription_filter_data *gf,
-					 const std::string &source_language)
+// Native translation is submitted to a separate destination worker. No inference
+// or model initialization runs in this ASR callback.
+static void send_sentence_to_native_translation_async(const std::string &sentence,
+	transcription_filter_data *gf, const DetectionResultWithText &result,
+	uint64_t possible_end_ts, uint64_t expected_generation)
 {
-	const std::string last_text = gf->last_text_for_translation;
-	if (gf->translate && !sentence.empty()) {
-		obs_log(gf->log_level, "Translating text. %s -> %s", source_language.c_str(),
-			gf->target_lang.c_str());
-		std::string translated_text;
-		if (sentence == last_text) {
-			// do not translate the same sentence twice
-			return gf->last_text_translation;
+	if (!gf->native_pipeline || !gf->native_engine || sentence.empty() ||
+	    sentence.size() > localvocal::kAuditTextBytes ||
+	    (expected_generation != UINT64_MAX && expected_generation != gf->caption_generation.load()))
+		return;
+	const auto source_code = language_codes_from_whisper.find(result.language);
+	if (source_code == language_codes_from_whisper.end() ||
+	    language_codes_to_whisper.find(gf->target_lang) == language_codes_to_whisper.end()) {
+		obs_log(LOG_WARNING, "CT2 translation skipped: unsupported source or target language");
+		return;
+	}
+	const std::string output = gf->translation_output.empty() ? gf->text_source_name : gf->translation_output;
+	localvocal::TranslationCaptionPipeline<CloudCaptionContext>::Request request;
+	request.context = {result, possible_end_ts, output};
+	request.context.result.tokens.clear();
+	request.final = result.result == DETECTION_RESULT_SPEECH;
+	// Context-sensitive CT2 cannot safely cache by sentence alone.
+	request.completion_only = !gf->cloud_caption_options.readable || output.empty();
+	std::shared_ptr<obs_weak_source_t> weak;
+	if (!request.completion_only) {
+		auto source = obs_get_source_by_name(output.c_str());
+		if (source) {
+			weak = std::shared_ptr<obs_weak_source_t>(obs_source_get_weak_source(source), obs_weak_source_release);
+			obs_source_release(source);
 		}
-		if (translate(gf->translation_ctx, sentence,
-			      language_codes_from_whisper[source_language], gf->target_lang,
-			      translated_text) == OBS_POLYGLOT_TRANSLATION_SUCCESS) {
-			if (gf->log_words) {
-				obs_log(LOG_INFO, "Translation: '%s' -> '%s'", sentence.c_str(),
-					translated_text.c_str());
+		if (!weak)
+			request.completion_only = true;
+	}
+	{
+		std::lock_guard<std::mutex> lock(gf->cloud_mutex);
+		if (gf->cloud_audit && request.final) {
+			try {
+				auto audit = std::make_shared<localvocal::CaptionAuditSource>();
+				audit->filter_instance = gf->native_audit_instance;
+				if (gf->context) {
+					const auto *name = obs_source_get_name(gf->context);
+					if (name)
+						audit->filter_name = localvocal::audit_bounded_text(name, 256, audit->truncated);
+				}
+				audit->provider = "ctranslate2";
+				audit->model = localvocal::audit_bounded_text(gf->translation_model_index, 200, audit->truncated);
+				audit->source_language = result.language;
+				audit->target_language = gf->target_lang;
+				audit->destination = localvocal::audit_bounded_text(output, 256, audit->truncated);
+				audit->whisper_text = localvocal::audit_bounded_text(result.text, localvocal::kAuditTextBytes, audit->truncated);
+				audit->source_text = localvocal::audit_bounded_text(sentence, localvocal::kAuditTextBytes, audit->truncated);
+				audit->asr_inference_ms = result.audit_asr_inference_ms;
+				audit->asr_audio_ms = result.audit_asr_audio_ms;
+				audit->asr_source_span_ms = result.audit_asr_source_span_ms;
+				const auto &o = gf->cloud_caption_options;
+				audit->readable = o.readable;
+				audit->grouping = o.adaptive_grouping;
+				audit->line_chars = o.line_chars;
+				audit->cps = o.chars_per_second;
+				audit->min_dwell_ms = o.min_dwell.count();
+				audit->max_dwell_ms = o.max_dwell.count();
+				audit->max_age_ms = o.max_age.count();
+				request.publish_ack = std::make_shared<std::atomic<bool>>(false);
+				request.audit = {gf->cloud_audit, std::move(audit), {}};
+			} catch (...) {
+				gf->cloud_audit->note_drop();
+				request.audit = {};
+				request.publish_ack.reset();
 			}
-			gf->last_text_for_translation = sentence;
-			gf->last_text_translation = translated_text;
-			return translated_text;
-		} else {
-			obs_log(gf->log_level, "Failed to translate text");
 		}
 	}
-	return "";
+	if (!request.completion_only) {
+		request.grouping_key = std::to_string(reinterpret_cast<std::uintptr_t>(weak.get())) +
+			"\n" + result.language + "\n" + gf->target_lang;
+		request.publish = [weak, ack = request.publish_ack](const std::string &text) {
+			auto target = obs_weak_source_get_source(weak.get());
+			if (!target)
+				return;
+			auto settings = obs_source_get_settings(target);
+			if (settings) {
+				obs_data_set_string(settings, "text", text.c_str());
+				obs_source_update(target, settings);
+				obs_data_release(settings);
+				if (ack)
+					ack->store(true);
+			}
+			obs_source_release(target);
+		};
+	}
+	const auto engine = gf->native_engine;
+	const auto config = gf->native_config;
+	const auto source = source_code->second;
+	const auto target = gf->target_lang;
+	request.translate = [engine, config, sentence, source, target, final = request.final](auto cancel, long) {
+		return engine->infer(config, sentence, source, target, final, cancel);
+	};
+	if (!gf->native_pipeline->submit(std::move(request)))
+		obs_log(LOG_WARNING, "Native translation overloaded: caption rejected; ASR retained");
 }
 
 // Configuration is copied on the inference thread. Worker closures never capture gf.
@@ -489,6 +559,19 @@ void drain_cloud_captions(transcription_filter_data *gf)
 			static_cast<long long>(completed.translation_time.count()),
 			completed.text.size());
 	}
+	if (gf->native_pipeline) {
+		for (const auto &completed : gf->native_pipeline->take_completed()) {
+			const bool display = completed.completion_only &&
+				localvocal::TranslationCaptionPipeline<CloudCaptionContext>::Clock::now() < completed.expires_at;
+			if (display || completed.context.result.result == DETECTION_RESULT_SPEECH)
+				output_text(gf, completed.context.result, completed.context.possible_end_ts,
+					    completed.text, completed.context.output_source, LOCAL_TRANSLATION, display);
+			obs_log(LOG_INFO, "Native caption sequence %llu: queue=%lld ms translation=%lld ms output_bytes=%zu",
+				static_cast<unsigned long long>(completed.sequence),
+				static_cast<long long>(completed.queue_time.count()),
+				static_cast<long long>(completed.translation_time.count()), completed.text.size());
+		}
+	}
 	const auto stats = gf->cloud_pipeline.stats();
 	const auto &prior = gf->cloud_reported_stats;
 	if (stats.failed != prior.failed || stats.expired != prior.expired ||
@@ -561,31 +644,17 @@ void set_text_callback(uint64_t possible_end_ts, struct transcription_filter_dat
 					       : true) &&
 				      gf->translate;
 
+	const auto native_output = gf->translation_output.empty() ? gf->text_source_name : gf->translation_output;
 	bool cloud_translation_overrides_local =
 		gf->translate_cloud && localvocal::same_configured_text_source(
-				       gf->translate_cloud_output.c_str(), gf->translation_output.c_str());
+				       gf->translate_cloud_output.c_str(), native_output.c_str());
 
 	if (should_translate_cloud)
 		send_sentence_to_cloud_translation_async(str_copy, gf, result, possible_end_ts, expected_generation);
 
-	if (should_translate_local) {
-		if (cloud_translation_overrides_local) {
-			obs_log(gf->log_level,
-				"Skipping local translation as cloud translation outputs to same source");
-		} else {
-			// send the sentence to translation (if enabled)
-			std::string translated_sentence_local =
-				should_translate_local
-					? send_sentence_to_translation(str_copy, gf,
-								       result.language)
-					: "";
-
-			output_text(gf, result, possible_end_ts, translated_sentence_local,
-				    gf->translation_output.empty() ? gf->text_source_name
-								   : gf->translation_output,
-				    LOCAL_TRANSLATION);
-		}
-	}
+	if (should_translate_local && !cloud_translation_overrides_local &&
+	    (result.result == DETECTION_RESULT_SPEECH || result.result == DETECTION_RESULT_PARTIAL))
+		send_sentence_to_native_translation_async(str_copy, gf, result, possible_end_ts, expected_generation);
 
 	obs_log(gf->log_level, "gf->translation_output: %s", gf->translation_output.c_str());
 	obs_log(gf->log_level, "gf->text_source_name: %s", gf->text_source_name.c_str());
@@ -886,6 +955,10 @@ void clear_current_caption(transcription_filter_data *gf_, bool reset_cloud)
 	std::lock_guard<std::mutex> settings_lock(gf_->settings_mutex);
 	if (reset_cloud)
 		++gf_->caption_generation;
+	const bool native_presenter_active = gf_->translate && gf_->native_pipeline &&
+		gf_->cloud_caption_options.readable;
+	if (gf_->native_pipeline && (reset_cloud || !native_presenter_active))
+		gf_->native_pipeline->reset();
 	if (gf_->captions_monitor.isEnabled()) {
 		gf_->captions_monitor.clear();
 		gf_->translation_monitor.clear();
@@ -900,9 +973,12 @@ void clear_current_caption(transcription_filter_data *gf_, bool reset_cloud)
 			gf_->openai_context_source_language.clear();
 			gf_->pause_context_window.invalidate();
 		}
-		if (reset_cloud || !gf_->translate_cloud || gf_->text_source_name != cloud_output)
+		const auto native_output = gf_->translation_output.empty() ? gf_->text_source_name : gf_->translation_output;
+		if (reset_cloud || ((!gf_->translate_cloud || gf_->text_source_name != cloud_output) &&
+		    (!native_presenter_active || gf_->text_source_name != native_output)))
 			send_caption_to_source(gf_->text_source_name, "", gf_);
-		if (reset_cloud || !gf_->translate_cloud || gf_->translation_output != cloud_output)
+		if (reset_cloud || ((!gf_->translate_cloud || gf_->translation_output != cloud_output) &&
+		    (!native_presenter_active || gf_->translation_output != native_output)))
 			send_caption_to_source(gf_->translation_output, "", gf_);
 		if (reset_cloud)
 			send_caption_to_source(gf_->translate_cloud_output, "", gf_);
