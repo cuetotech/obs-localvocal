@@ -10,66 +10,49 @@ namespace localvocal::asr {
 constexpr size_t transcribe_sample_rate = 16000;
 constexpr size_t transcribe_max_frames = 30 * transcribe_sample_rate;
 constexpr size_t transcribe_max_text_bytes = 8192;
-constexpr size_t transcribe_max_reply_bytes = 65536;
+constexpr uint32_t transcribe_error_frame = 0xffffffffu;
 constexpr std::string_view transcribe_pin = "60f6f8598257a6918ca54c8c703817e2b7ea85cf";
-constexpr std::string_view transcribe_managed_pin = "af4ea6d44ebf23ab6b70b6d698b8bb50d2ec3982";
-inline bool valid_transcribe_language(std::string_view language)
-{
-	return language == "ko" || language == "en";
+inline bool valid_transcribe_language(std::string_view s) { return s == "ko" || s == "en"; }
+inline bool valid_transcribe_sha(std::string_view s) {
+	return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string_view::npos;
 }
-inline bool valid_transcribe_id(std::string_view value)
-{
-	if (value.empty() || value.size() > 100)
-		return false;
-	for (unsigned char c : value)
-		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-		      (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'))
-			return false;
-	return true;
+inline bool valid_transcribe_commit(std::string_view s) {
+	return s.size() >= 7 && s.size() <= transcribe_pin.size() && transcribe_pin.substr(0,s.size()) == s;
 }
-inline bool valid_transcribe_secret(std::string_view token)
-{
-	if (token.size() != 64)
-		return false;
-	for (char c : token)
-		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
-			return false;
-	return true;
+inline std::string frame_length(uint32_t n) {
+	std::string b(4, '\0');
+	for (unsigned i=0;i<4;++i) b[i]=static_cast<char>((n>>(8*i))&255u);
+	return b;
 }
-inline bool valid_transcribe_commit(std::string_view value, bool managed = false)
-{
-	const auto pin = managed ? transcribe_managed_pin : transcribe_pin;
-	return value.size() >= 7 && value.size() <= pin.size() &&
-	       pin.substr(0, value.size()) == value;
+inline uint32_t read_frame_length(const char *b) {
+	uint32_t n=0;
+	for(unsigned i=0;i<4;++i) n|=static_cast<uint32_t>(static_cast<unsigned char>(b[i]))<<(8*i);
+	return n;
 }
-inline std::string pcm16le(const float *pcm, size_t frames)
-{
-	if (!pcm || !frames || frames > transcribe_max_frames)
-		return {};
-	std::string bytes;
-	bytes.reserve(frames * 2);
-	for (size_t i = 0; i < frames; ++i) {
-		const float sample = std::isfinite(pcm[i]) ? std::clamp(pcm[i], -1.0f, 1.0f) : 0.0f;
-		const auto value = static_cast<uint16_t>(static_cast<int16_t>(std::lround(sample * 32767.0f)));
-		bytes.push_back(static_cast<char>(value & 255u));
-		bytes.push_back(static_cast<char>(value >> 8));
+inline std::string pcm16le(const float *pcm,size_t frames) {
+	if (!pcm || !frames || frames>transcribe_max_frames) return {};
+	std::string b;
+	b.reserve(frames*2);
+	for(size_t i=0;i<frames;++i) {
+		const float s=std::isfinite(pcm[i])?std::clamp(pcm[i],-1.0f,1.0f):0.0f;
+		const auto v=static_cast<uint16_t>(static_cast<int16_t>(std::lround(s*32767.0f)));
+		b.push_back(static_cast<char>(v&255u)); b.push_back(static_cast<char>(v>>8));
 	}
-	return bytes;
+	return b;
 }
 struct TranscribeConfig {
-	std::string language, model, token;
-	int port = 0, timeout_ms = 5000;
-	bool managed = false;
-	bool valid() const
-	{
-		return valid_transcribe_language(language) && valid_transcribe_id(model) &&
-		       valid_transcribe_secret(token) && port >= 1024 && port <= 65535 &&
-		       timeout_ms >= 1000 && timeout_ms <= 10000;
+	std::string language,model,model_path,sha256,device,worker_path;
+	int device_ordinal=0,timeout_ms=5000;
+	bool valid() const {
+		return valid_transcribe_language(language) && !model.empty() && !model_path.empty() &&
+		       !worker_path.empty() && valid_transcribe_sha(sha256) &&
+		       (device=="cpu"||device=="vulkan") && device_ordinal>=0 && device_ordinal<=15 &&
+		       timeout_ms>=1000 && timeout_ms<=10000;
 	}
-	bool operator==(const TranscribeConfig &other) const
-	{
-		return language == other.language && model == other.model &&
-		       token == other.token && port == other.port && timeout_ms == other.timeout_ms && managed == other.managed;
+	bool operator==(const TranscribeConfig &o) const {
+		return language==o.language && model==o.model && model_path==o.model_path &&
+		       sha256==o.sha256 && device==o.device && worker_path==o.worker_path &&
+		       device_ordinal==o.device_ordinal && timeout_ms==o.timeout_ms;
 	}
 };
-} // namespace localvocal::asr
+}

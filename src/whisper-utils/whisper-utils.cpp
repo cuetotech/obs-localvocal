@@ -15,9 +15,7 @@ void shutdown_whisper_thread(struct transcription_filter_data *gf, bool clear_mo
 	gf->wshiper_thread_cv.notify_all();
 #endif
 #ifdef ENABLE_TRANSCRIBE_CPP
-#ifdef LOCALVOCAL_MANAGED_ASR
-	gf->transcribe_service_ready = false;
-#endif
+	gf->transcribe_ready = false;
 	if (gf->transcribe_running.exchange(false)) {
 		++gf->caption_generation;
 		gf->wshiper_thread_cv.notify_all();

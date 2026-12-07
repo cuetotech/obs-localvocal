@@ -1,150 +1,140 @@
 #include "transcribe-client.h"
 #include "transcription-filter-data.h"
 #include "plugin-support.h"
+#include "model-utils/installed-models.h"
 #include <obs-module.h>
-#include <curl/curl.h>
-#include <nlohmann/json.hpp>
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QFileInfo>
+#include <QProcess>
+#include <QStringList>
 #include <chrono>
-#include <filesystem>
-#include <fstream>
 #include <memory>
-#include <limits>
-
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 namespace localvocal::asr {
 namespace {
-struct CancelState {
-	transcription_filter_data *gf;
-	uint64_t generation;
-};
-bool cancelled(const CancelState &s)
-{
-	return !s.gf->transcribe_running.load() || !s.gf->active.load() ||
-	       s.gf->transcribe_muted.load() || s.gf->clear_buffers.load() ||
-	       s.gf->caption_generation.load() != s.generation;
+thread_local std::unique_ptr<QProcess> worker;
+bool cancelled(transcription_filter_data *gf,uint64_t generation) {
+	return !gf->transcribe_running.load() || !gf->active.load() || gf->transcribe_muted.load() ||
+	       gf->clear_buffers.load() || gf->caption_generation.load()!=generation;
 }
-int progress(void *opaque, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
-{
-	return cancelled(*static_cast<const CancelState *>(opaque)) ? 1 : 0;
-}
-size_t bounded_write(char *data, size_t size, size_t count, void *opaque)
-{
-	auto &out = *static_cast<std::string *>(opaque);
-	if (size && count > (std::numeric_limits<size_t>::max)() / size)
-		return 0;
-	const size_t length = size * count;
-	if (length > transcribe_max_reply_bytes || out.size() > transcribe_max_reply_bytes - length)
-		return 0;
-	out.append(data, length);
-	return length;
-}
-bool header(std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> &headers,
-	    const std::string &value)
-{
-	auto *next = curl_slist_append(headers.get(), value.c_str());
-	if (!next)
-		return false;
-	headers.release();
-	headers.reset(next);
+bool read_exact(transcription_filter_data *gf,uint64_t generation,QByteArray &out,
+		qsizetype count,QElapsedTimer &timer,int timeout) {
+	while(out.size()<count) {
+		if(cancelled(gf,generation)||timer.elapsed()>=timeout) return false;
+		out.append(worker->read(count-out.size()));
+		if(out.size()==count) return true;
+		if(worker->state()==QProcess::NotRunning) return false;
+		worker->waitForReadyRead(25);
+	}
 	return true;
 }
+std::optional<std::string> read_reply(transcription_filter_data *gf,uint64_t generation,
+				     QElapsedTimer &timer,int timeout) {
+	QByteArray h;
+	if(!read_exact(gf,generation,h,4,timer,timeout)) return {};
+	const auto size=read_frame_length(h.constData());
+	if(size>transcribe_max_text_bytes) return {};
+	QByteArray data;
+	if(!read_exact(gf,generation,data,static_cast<qsizetype>(size),timer,timeout)) return {};
+	if(QString::fromUtf8(data).toUtf8()!=data||data.contains('\0')) return {};
+	return data.toStdString();
 }
-TranscribeConfig read_transcribe_settings(obs_data *s)
-{
-	TranscribeConfig config;
-	config.language = obs_data_get_string(s, "transcribe_language");
-	config.model = obs_data_get_string(s, "transcribe_model_id");
-	config.port = static_cast<int>(obs_data_get_int(s, "transcribe_port"));
-	config.timeout_ms = static_cast<int>(obs_data_get_int(s, "transcribe_timeout_ms"));
-#ifdef LOCALVOCAL_MANAGED_ASR
-	config.managed = obs_data_get_bool(s, "asr_managed");
-	if (config.managed) {
-		config.model = obs_data_get_string(s, "transcribe_managed_model");
-		config.port = 0;
-		return config; // The worker obtains its private port/token from the supervisor.
+bool failed(transcription_filter_data *gf,bool was_cancelled) {
+	stop_transcribe_worker(gf);
+	{
+		std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex);
+		discard_audio_input_locked(gf,false,!was_cancelled);
 	}
+	gf->transcribe_retry_after=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+	if(!was_cancelled) obs_log(LOG_WARNING,"Managed transcribe.cpp worker unavailable; retrying without fallback");
+	return false;
+}
+}
+TranscribeConfig read_transcribe_settings(obs_data *s) {
+	TranscribeConfig c;
+	c.language=obs_data_get_string(s,"transcribe_language");
+	c.model=obs_data_get_string(s,"transcribe_model");
+	c.device=obs_data_get_string(s,"transcribe_device");
+	c.device_ordinal=static_cast<int>(obs_data_get_int(s,"transcribe_device_ordinal"));
+	c.timeout_ms=static_cast<int>(obs_data_get_int(s,"transcribe_timeout_ms"));
+	try {
+		const auto &catalog=models_info();const auto it=catalog.find(c.model);
+		if(it==catalog.end()||it->second.type!=MODEL_TYPE_TRANSCRIPTION_GGUF||
+		   it->second.files.size()!=1||!localvocal::model_installed_locally(it->second)) return c;
+		const auto &file=it->second.files.front();const auto folder=find_model_folder(it->second);
+		if(!folder||!valid_transcribe_sha(file.sha256)) return c;
+		const auto path=(*folder/std::filesystem::u8path(localvocal::model_filename(file.url))).u8string();
+		c.model_path.assign(path.begin(),path.end());
+		c.sha256=file.sha256;
+		char *exe=obs_module_file(c.device=="cpu"?"runtime/transcribe-worker-cpu.exe":"runtime/transcribe-worker-vulkan.exe");
+		if(exe){c.worker_path=exe;bfree(exe);}
+	}catch(...){c.model_path.clear();}
+	return c;
+}
+void stop_transcribe_worker(transcription_filter_data *gf) {
+	gf->transcribe_ready=false;
+	if(!worker)return;
+	worker->closeWriteChannel();
+	if(worker->state()!=QProcess::NotRunning&&!worker->waitForFinished(100)){
+		worker->kill();worker->waitForFinished(1000);
+	}
+	worker.reset();
+}
+bool ensure_transcribe_worker(transcription_filter_data *gf) {
+	if(worker&&worker->state()==QProcess::Running&&gf->transcribe_ready.load())return true;
+	if(worker)return failed(gf,false);
+	if(std::chrono::steady_clock::now()<gf->transcribe_retry_after)return false;
+	const auto generation=gf->caption_generation.load();
+	if(cancelled(gf,generation))return false;
+	const auto &c=gf->transcribe_config;
+	if(!c.valid())return false;
+	worker=std::make_unique<QProcess>();
+	worker->setProcessChannelMode(QProcess::SeparateChannels);
+	worker->setStandardErrorFile(QProcess::nullDevice());
+	worker->setProgram(QString::fromUtf8(c.worker_path.c_str()));
+	worker->setWorkingDirectory(QFileInfo(worker->program()).absolutePath());
+#ifdef _WIN32
+	worker->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args){args->flags|=CREATE_NO_WINDOW;});
 #endif
-	try {
-		std::ifstream in(std::filesystem::u8path(obs_data_get_string(s, "transcribe_token_file")),
-				std::ios::binary);
-		char bytes[67]{};
-		in.read(bytes, sizeof(bytes));
-		config.token.assign(bytes, static_cast<size_t>(in.gcount()));
-		while (!config.token.empty() && (config.token.back() == '\r' || config.token.back() == '\n'))
-			config.token.pop_back();
-	} catch (...) {
-		config.token.clear();
-	}
-	return config;
+	worker->setArguments({QString::fromUtf8(c.model_path.c_str()),QString::fromStdString(c.sha256),
+		QString::fromStdString(c.language),QString::fromStdString(c.device),
+		QString::number(c.device_ordinal),QString::number(QCoreApplication::applicationPid())});
+	worker->start(QIODevice::ReadWrite);
+	if(!worker->waitForStarted(1000))return failed(gf,cancelled(gf,generation));
+	QElapsedTimer timer;timer.start();
+	const auto hello=read_reply(gf,generation,timer,60000);
+	if(!hello)return failed(gf,cancelled(gf,generation));
+	const auto parts=QString::fromStdString(*hello).split('|');
+	if(parts.size()!=4||parts[0]!="LVTC2"||!valid_transcribe_commit(parts[1].toStdString())||
+	   parts[2].toStdString()!=c.device||parts[3].isEmpty()||cancelled(gf,generation))
+		return failed(gf,cancelled(gf,generation));
+	obs_log(LOG_INFO,"Managed transcribe.cpp ready: %s; device=%s; startup=%lld ms",
+		c.model.c_str(),parts[3].toUtf8().constData(),static_cast<long long>(timer.elapsed()));
+	gf->transcribe_ready=true;return true;
 }
-std::optional<std::string> request_transcription(transcription_filter_data *gf,
-	const float *pcm, size_t frames, uint64_t generation)
-{
-	const CancelState cancel{gf, generation};
-	if (cancelled(cancel))
-		return {};
-	const auto &config = gf->transcribe_config; // Immutable for this worker's lifetime.
-	const auto now = std::chrono::steady_clock::now();
-	if (now < gf->transcribe_retry_after)
-		return {};
-	auto fail = [&]() -> std::optional<std::string> {
-		if (!cancelled(cancel)) {
-			gf->transcribe_retry_after = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-			obs_log(LOG_WARNING, "transcribe.cpp ASR request failed or service unavailable; no fallback, audio unchanged");
+std::optional<std::string> request_transcription(transcription_filter_data *gf,const float *pcm,size_t frames,uint64_t generation) {
+	if(cancelled(gf,generation)||!ensure_transcribe_worker(gf)||cancelled(gf,generation))return {};
+	try {
+		const auto body=pcm16le(pcm,frames);if(body.empty())return {};
+		const auto header=frame_length(static_cast<uint32_t>(body.size()));
+		QElapsedTimer timer;timer.start();const int timeout=gf->transcribe_config.timeout_ms;
+		if(worker->write(header.data(),static_cast<qint64>(header.size()))!=static_cast<qint64>(header.size())||
+		   worker->write(body.data(),static_cast<qint64>(body.size()))!=static_cast<qint64>(body.size())){
+			failed(gf,cancelled(gf,generation));return {};
 		}
-		return {};
-	};
-	try {
-		const auto body = pcm16le(pcm, frames);
-		if (body.empty() || !config.valid())
-			return fail();
-		const auto id = std::to_string(++gf->transcribe_request_id);
-		std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
-		std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(nullptr, curl_slist_free_all);
-		if (!curl || !header(headers, "Content-Type: application/octet-stream") ||
-		    !header(headers, "Expect:") ||
-		    !header(headers, "X-Somang-Token: " + config.token) ||
-		    !header(headers, "X-Somang-Model: " + config.model) ||
-		    !header(headers, "X-Somang-Language: " + config.language) ||
-		    !header(headers, "X-Somang-Request: " + id))
-			return fail();
-		const std::string url = "http://127.0.0.1:" + std::to_string(config.port) + "/v1/somang/transcribe";
-		std::string response;
-		curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
-		curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*");
-		curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 0L);
-		curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
-		curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT_MS, 500L);
-		curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, static_cast<long>(config.timeout_ms));
-		curl_easy_setopt(curl.get(), CURLOPT_POST, 1L);
-		curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, body.data());
-		curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
-		curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get());
-		curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, bounded_write);
-		curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &response);
-		curl_easy_setopt(curl.get(), CURLOPT_NOPROGRESS, 0L);
-		curl_easy_setopt(curl.get(), CURLOPT_XFERINFOFUNCTION, progress);
-		curl_easy_setopt(curl.get(), CURLOPT_XFERINFODATA, &cancel);
-		if (curl_easy_perform(curl.get()) != CURLE_OK || cancelled(cancel))
-			return fail();
-		long status = 0;
-		curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
-		if (status != 200)
-			return fail();
-		const auto result = nlohmann::json::parse(response, nullptr, false);
-		if (!result.is_object() || result.value("protocol", 0) != 1 ||
-		    result.value("request_id", std::string{}) != id ||
-		    result.value("model", std::string{}) != config.model ||
-		    result.value("language", std::string{}) != config.language ||
-		    !valid_transcribe_commit(result.value("runtime_commit", std::string{}), config.managed) ||
-		    result.value("frames", size_t{0}) != frames ||
-		    !result.contains("text") || !result["text"].is_string())
-			return fail();
-		auto text = result["text"].get<std::string>();
-		if (text.size() > transcribe_max_text_bytes || text.find('\0') != std::string::npos || cancelled(cancel))
-			return fail();
-		return text;
-	} catch (...) {
-		return fail(); // Never print request/response, token or exception body.
-	}
+		while(worker->bytesToWrite()>0&&!cancelled(gf,generation)&&timer.elapsed()<timeout){
+			worker->waitForBytesWritten(25);if(worker->state()==QProcess::NotRunning)break;
+		}
+		if(worker->bytesToWrite()>0||cancelled(gf,generation)){failed(gf,cancelled(gf,generation));return {};}
+		const auto result=read_reply(gf,generation,timer,timeout);
+		if(!result||cancelled(gf,generation)){failed(gf,cancelled(gf,generation));return {};}
+		return result;
+	}catch(...){failed(gf,cancelled(gf,generation));return {};}
 }
-} // namespace localvocal::asr
+}

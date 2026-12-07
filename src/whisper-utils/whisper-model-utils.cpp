@@ -33,42 +33,19 @@ void update_whisper_model(struct transcription_filter_data *gf, bool force_whisp
 	const std::string backend = obs_data_get_string(s, "asr_backend");
 	if (backend == "transcribe_cpp") {
 		const auto config = localvocal::asr::read_transcribe_settings(s);
-#ifdef LOCALVOCAL_MANAGED_ASR
-		const auto managed = localvocal::asr::read_managed_options(s, "transcribe_cpp");
-		const bool valid = managed.enabled ?
-			localvocal::asr::valid_managed_options(managed) &&
-			localvocal::asr::valid_transcribe_language(config.language) &&
-			config.timeout_ms >= 1000 && config.timeout_ms <= 10000 :
-			config.valid();
-#else
-		const bool valid = config.valid();
-#endif
 		const bool unsupported = obs_data_get_bool(s, "whisper_translate") ||
 			(obs_data_get_bool(s, "translate") &&
 			 std::string(obs_data_get_string(s, "translate_model")) == "whisper-based-translation");
 		const float vad_threshold = static_cast<float>(obs_data_get_double(s, "vad_threshold"));
 		obs_data_release(s);
-		if (valid && !unsupported && gf->transcribe_running.load()) {
-#ifdef LOCALVOCAL_MANAGED_ASR
-			// The port/model token are owned by the recognition worker. Compare
-			// only immutable settings when it owns a managed service.
-			if (managed.enabled && gf->transcribe_managed_options == managed &&
-			    gf->transcribe_config.language == config.language &&
-			    gf->transcribe_config.timeout_ms == config.timeout_ms)
-				return;
-			if (!managed.enabled && !gf->transcribe_managed_options.enabled &&
-			    gf->transcribe_config == config)
-				return;
-#else
-			if (gf->transcribe_config == config)
-				return;
-#endif
-		}
+		if (config.valid() && !unsupported && gf->transcribe_running.load() &&
+		    gf->transcribe_config == config)
+			return;
 		gf->model_callbacks->cancel(0);
 		shutdown_whisper_thread(gf);
 		gf->whisper_model_file_currently_loaded.clear();
-		if (!valid || unsupported) {
-			obs_log(LOG_ERROR, "transcribe.cpp ASR settings invalid; use Korean/English, local token file, model ID, valid port, and disable Whisper-native translation");
+		if (!config.valid() || unsupported) {
+			obs_log(LOG_ERROR, "transcribe.cpp ASR settings invalid; select an installed GGUF, CPU/Vulkan, Korean/English, and disable Whisper-native translation");
 			return;
 		}
 		char *vad_path = obs_module_file("models/silero-vad/silero_vad.onnx");
@@ -87,17 +64,13 @@ void update_whisper_model(struct transcription_filter_data *gf, bool force_whisp
 				discard_audio_input_locked(gf);
 			}
 			gf->transcribe_config = config;
-#ifdef LOCALVOCAL_MANAGED_ASR
-			gf->transcribe_managed_options = managed;
-			gf->transcribe_service_ready = !managed.enabled;
-#endif
 			gf->transcribe_muted = false;
 			gf->transcribe_retry_after = {};
-			gf->transcribe_request_id = 0;
+			gf->transcribe_ready = false;
 			gf->transcribe_running = true;
 			gf->whisper_thread = std::thread(whisper_loop, gf);
-			obs_log(LOG_INFO, "transcribe.cpp ASR enabled: VAD-segmented, model_id=%s language=%s port=%d",
-				config.model.c_str(), config.language.c_str(), config.port);
+			obs_log(LOG_INFO, "Managed transcribe.cpp configured: %s language=%s device=%s",
+				config.model.c_str(), config.language.c_str(), config.device.c_str());
 		} catch (...) {
 			if (vad_path)
 				bfree(vad_path);

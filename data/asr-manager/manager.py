@@ -23,26 +23,17 @@ import urllib.request
 import zipfile
 
 NEMO_PIN = "abb0523d8c9cd47737ebf0f6cbe389e5537ff0f8"
-TRANSCRIBE_PIN = "af4ea6d44ebf23ab6b70b6d698b8bb50d2ec3982"
 MAX_EXPANDED = 4 * 1024**3
 MAX_METADATA = 4 * 1024**2
 NEMO_RELEASE = "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.3.1/"
-TC_RELEASE = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.5.2/"
 NEMO_ARCHIVES = {
     "cpu": ("nemo-speech-0.3.1-windows-x86_64-cpu.zip", 8704456, "18b422adc6866fcc0778c6505a5ea0bd5d4e10e4916cde6b8687b63ac25ae3c8"),
     "cuda": ("nemo-speech-0.3.1-windows-x86_64-cuda.zip", 508634333, "bb10ec6dc4bbc0b385a3a8c104ec85e64453a66b55ed1b7634fb978ea3844279"),
     "vulkan": ("nemo-speech-0.3.1-windows-x86_64-vulkan.zip", 22426828, "3427c6c73003fbb68faa6ff1c0a71adabf22a1814688da6bde05ed8a144a91ea"),
 }
-TC_ARCHIVES = {
-    "cuda": ("transcribe-native-0.5.2-windows-x86_64-cuda.tar.gz", 260329056, "ad6690801b372bccae540c78c6c8b85549d1be75a517e565e82b45015488fff0"),
-    "cpu-vulkan": ("transcribe-native-0.5.2-windows-x86_64-cpu-vulkan.tar.gz", 17825819, "1a6e671b2cbf12020772583b14aad0ee0b23b8264cd5fec376fee1112eb028ae"),
-}
-TC_BINDINGS = ("transcribe_cpp-0.5.2-py3-none-any.whl", 50752, "1507fe72e8f4d016c8aa2dfc0b33e5b9dd359e9a09cec9b4d745f9f2bc779a05")
 MODELS = {
     "nemotron": ("nvidia/nemotron-3.5-asr-streaming-0.6b", "nemotron-3.5-asr-streaming-0.6b.q8_0.gguf", 741548352,
                  "1c8deaecc64b91f034d73e08dd8b64625eb3395d", "a5c435f294eea8f88ce68dd27b8c3bfea7f777cb2fbba04fcd30eaa555f429ae"),
-    "sensevoice": ("handy-computer/SenseVoiceSmall-gguf", "SenseVoiceSmall-Q8_0.gguf", 252684608, None, None),
-    "qwen": ("handy-computer/Qwen3-ASR-0.6B-gguf", "Qwen3-ASR-0.6B-Q8_0.gguf", 850423456, None, None),
 }
 
 
@@ -67,8 +58,6 @@ def profile(backend, model, device):
         raise Failure("Invalid device")
     if backend == "nemo" and model == "nemotron":
         return "nemo-0.3.1-" + device
-    if backend == "transcribe_cpp" and model in ("sensevoice", "qwen"):
-        return "transcribe-0.5.2-" + model + "-" + device
     raise Failure("Invalid ASR model/backend combination")
 
 
@@ -106,27 +95,7 @@ def model_pin(model):
     repo, name, size, revision, digest = MODELS[model]
     if revision:
         return revision, digest
-    # Trust only the allowlisted publisher's HTTPS metadata. Resolve to an immutable
-    # revision and its independently advertised Git LFS digest BEFORE transferring weights.
-    url = "https://huggingface.co/api/models/" + repo + "/revision/main?blobs=true"
-    with open_remote(url) as response:
-        raw = response.read(MAX_METADATA + 1)
-    if len(raw) > MAX_METADATA:
-        raise Failure("Model metadata too large")
-    return parse_model_metadata(json.loads(raw), repo, name, size)
-
-
-def parse_model_metadata(meta, repo, name, expected_size):
-    if meta.get("id", meta.get("modelId")) != repo or not hex40(meta.get("sha")):
-        raise Failure("Publisher revision metadata missing")
-    matches = [v for v in meta.get("siblings", []) if v.get("rfilename") == name]
-    if len(matches) != 1:
-        raise Failure("Model filename missing or ambiguous")
-    lfs = matches[0].get("lfs") or {}
-    digest = lfs.get("sha256", lfs.get("oid"))
-    if not hex64(digest) or lfs.get("size", matches[0].get("size")) != expected_size:
-        raise Failure("Published LFS hash or size missing/mismatched")
-    return meta["sha"], digest
+    raise Failure("Model provenance not pinned")
 
 
 def download(url, path, size, sha):
@@ -301,7 +270,7 @@ def verify(root, backend, model, device):
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     repo, name, size, revision, digest = MODELS[model]
     if (receipt.get("schema") != 1 or receipt.get("profile") != key or
-        receipt.get("runtime_revision") != (NEMO_PIN if backend == "nemo" else TRANSCRIBE_PIN) or
+        receipt.get("runtime_revision") != NEMO_PIN or
         not hex40(receipt.get("model_revision")) or not hex64(receipt.get("model_sha256")) or
         (revision is not None and (receipt["model_revision"] != revision or receipt["model_sha256"] != digest))):
         raise Failure("Installation receipt does not match approved profile")
@@ -311,12 +280,7 @@ def verify(root, backend, model, device):
     actual = tree_files(target)
     if actual != receipt.get("files") or actual[name]["sha256"] != receipt["model_sha256"]:
         raise Failure("Installed file integrity verification failed; remove and reinstall")
-    if backend == "nemo":
-        one(target / "runtime", "nemo-speech.exe")
-    else:
-        one(target / "runtime", "transcribe.dll")
-        if not (target / "bindings/transcribe_cpp/__init__.py").is_file():
-            raise Failure("Python binding missing")
+    one(target / "runtime", "nemo-speech.exe")
     return target, receipt
 
 
@@ -344,11 +308,7 @@ def install(root, backend, model, device):
             return
         stage = Path(tempfile.mkdtemp(prefix=".stage-" + key + "-", dir=root))
         try:
-            if backend == "nemo":
-                packages = [(NEMO_RELEASE, NEMO_ARCHIVES[device], "runtime")]
-            else:
-                packages = [(TC_RELEASE, TC_ARCHIVES["cuda" if device == "cuda" else "cpu-vulkan"], "runtime"),
-                            (TC_RELEASE, TC_BINDINGS, "bindings")]
+            packages = [(NEMO_RELEASE, NEMO_ARCHIVES[device], "runtime")]
             for prefix, (filename, size, sha), folder in packages:
                 emit("Downloading verified " + folder)
                 archive = stage / filename
@@ -361,15 +321,10 @@ def install(root, backend, model, device):
             emit("Downloading pinned model weights")
             url = "https://huggingface.co/" + repo + "/resolve/" + rev + "/" + name
             download(url, stage / name, size, digest)
-            if backend == "nemo":
-                one(stage / "runtime", "nemo-speech.exe")
-            else:
-                one(stage / "runtime", "transcribe.dll")
-                if not (stage / "bindings/transcribe_cpp/__init__.py").is_file():
-                    raise Failure("Python binding missing")
+            one(stage / "runtime", "nemo-speech.exe")
             emit("Recording installed file checksums")
             receipt = {"schema": 1, "profile": key,
-                       "runtime_revision": NEMO_PIN if backend == "nemo" else TRANSCRIBE_PIN,
+                       "runtime_revision": NEMO_PIN,
                        "model_revision": rev, "model_sha256": digest, "files": tree_files(stage)}
             (stage / "receipt.json").write_text(json.dumps(receipt, sort_keys=True), encoding="utf-8")
             stage.rename(target)  # Atomic activation; never replace an existing package.
@@ -467,26 +422,14 @@ def loopback(port, method, path, headers=None, body=None):
         conn.close()
 
 
-def ready(child, port, backend, model_id, token):
+def ready(child, port, model_id):
     if child.poll() is not None or not owns_port(child.pid, port):
         return False
-    if backend == "nemo":
-        if loopback(port, "GET", "/ready") is None:
-            return False
-        data = loopback(port, "GET", "/v1/models")
-        try:
-            return any(x.get("id") == model_id for x in json.loads(data or b"{}").get("data", []))
-        except (ValueError, TypeError, AttributeError):
-            return False
-    data = loopback(port, "POST", "/v1/somang/transcribe", {
-        "Content-Type": "application/octet-stream", "X-Somang-Token": token,
-        "X-Somang-Model": model_id, "X-Somang-Request": "0", "X-Somang-Language": "ko"}, b"\x00\x00")
+    if loopback(port, "GET", "/ready") is None:
+        return False
+    data = loopback(port, "GET", "/v1/models")
     try:
-        doc = json.loads(data or b"{}")
-        commit = doc.get("runtime_commit", "")
-        return (doc.get("protocol") == 1 and doc.get("request_id") == "0" and doc.get("model") == model_id
-                and doc.get("language") == "ko" and doc.get("frames") == 1 and doc.get("text") == ""
-                and isinstance(commit, str) and len(commit) >= 7 and TRANSCRIBE_PIN.startswith(commit))
+        return any(x.get("id") == model_id for x in json.loads(data or b"{}").get("data", []))
     except (ValueError, TypeError, AttributeError):
         return False
 
@@ -499,26 +442,6 @@ def stop_child(child):
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait(timeout=2)
-
-
-def transcribe_worker(args):
-    # Embedded CPython ignores PYTHONPATH; explicitly use only the verified wheel.
-    import runpy
-    target = Path(args.worker_dir)
-    lib = one(target / "runtime", "transcribe.dll")
-    os.environ["TRANSCRIBE_LIBRARY"] = str(lib)
-    # Keep all library-directory handles alive while the native runtime is loaded.
-    dll_dirs = [os.add_dll_directory(str(p)) for p in sorted({x.parent for x in (target / "runtime").rglob("*.dll")})]
-    sys.dont_write_bytecode = True
-    sys.path.insert(0, str(target / "bindings"))
-    service = Path(__file__).with_name("service.py")
-    sys.argv = [str(service), "--managed-release", "--model", str(target / MODELS[args.model][1]),
-                "--sha256", args.model_sha, "--token-file", args.token_file,
-                "--model-id", args.model, "--port", str(args.port), "--device", args.device]
-    if args.device_id:
-        sys.argv += ["--device-id", args.device_id]
-    runpy.run_path(str(service), run_name="__main__")
-    del dll_dirs
 
 
 def serve(args, root):
@@ -542,34 +465,24 @@ def serve(args, root):
         if stop.is_set():
             return
         with tempfile.TemporaryDirectory(prefix="session-", dir=root) as tmp:
-            token = secrets.token_hex(32)
-            token_file = Path(tmp) / "token.txt"
-            token_file.write_text(token, encoding="ascii")
             # Pick an unused local port, then require the launched PID to own the
             # exact listener and complete a protocol/model readiness check.
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserve:
                 reserve.bind(("127.0.0.1", 0))
                 port = reserve.getsockname()[1]
-            model_id = "somang-nemotron-3.5-q8" if args.backend == "nemo" else args.model
+            model_id = "somang-nemotron-3.5-q8"
             env = os.environ.copy()
             for name in ("PYTHONHOME", "PYTHONPATH", "TRANSCRIBE_LIBRARY", "NEMO_SPEECH_HTTP_API_KEY"):
                 env.pop(name, None)
             system = Path(env.get("SystemRoot", r"C:\Windows"))
             env["PATH"] = str(system / "System32") + ";" + str(system)
-            if args.backend == "nemo":
-                exe = one(target / "runtime", "nemo-speech.exe")
-                cmd = [str(exe), "serve", "--host", "127.0.0.1", "--port", str(port),
-                       "--asr.model.path", str(target / MODELS[args.model][1]),
-                       "--asr.model.name", model_id, "--device", ("cpu" if args.device == "cpu" else args.device + ":" + str(args.gpu)),
-                       "--endpointing", "--stop-history-eou-ms", str(args.endpoint),
-                       "--asr.streaming.rnnt_right_context", str(args.right_context)]
-                cwd = exe.parent
-            else:
-                cmd = [sys.executable, "-B", str(Path(__file__).resolve()), "worker",
-                       "--root", str(root), "--backend", args.backend, "--model", args.model,
-                       "--device", args.device, "--device-id", args.device_id, "--worker-dir", str(target),
-                       "--model-sha", receipt["model_sha256"], "--token-file", str(token_file), "--port", str(port)]
-                cwd = target
+            exe = one(target / "runtime", "nemo-speech.exe")
+            cmd = [str(exe), "serve", "--host", "127.0.0.1", "--port", str(port),
+                   "--asr.model.path", str(target / MODELS[args.model][1]),
+                   "--asr.model.name", model_id, "--device", ("cpu" if args.device == "cpu" else args.device + ":" + str(args.gpu)),
+                   "--endpointing", "--stop-history-eou-ms", str(args.endpoint),
+                   "--asr.streaming.rnnt_right_context", str(args.right_context)]
+            cwd = exe.parent
             child = None
             try:
                 child = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
@@ -578,9 +491,9 @@ def serve(args, root):
                 while not stop.is_set() and time.monotonic() < deadline:
                     if child.poll() is not None:
                         raise Failure("Managed runtime exited before readiness; check driver/device compatibility")
-                    if ready(child, port, args.backend, model_id, token):
+                    if ready(child, port, model_id):
                         emit("READY " + json.dumps({"port": port, "model": model_id,
-                             "token": token if args.backend == "transcribe_cpp" else ""}, separators=(",", ":")))
+                             "token": ""}, separators=(",", ":")))
                         while not stop.wait(0.2):
                             if child.poll() is not None:
                                 raise Failure("Managed runtime exited")
@@ -595,7 +508,7 @@ def serve(args, root):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("action", choices=("install", "verify", "remove", "serve", "worker"))
+    p.add_argument("action", choices=("install", "verify", "remove", "serve"))
     p.add_argument("--root", required=True)
     p.add_argument("--backend", required=True)
     p.add_argument("--model", required=True)
@@ -604,17 +517,11 @@ def main():
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--right-context", type=int, default=1)
     p.add_argument("--endpoint", type=int, default=800)
-    p.add_argument("--worker-dir")
-    p.add_argument("--model-sha")
-    p.add_argument("--token-file")
-    p.add_argument("--port", type=int)
     args = p.parse_args()
     root = Path(args.root).absolute()
     try:
         key = profile(args.backend, args.model, args.device)
-        if args.action == "worker":
-            transcribe_worker(args)
-        elif args.action == "install":
+        if args.action == "install":
             install(root, args.backend, args.model, args.device)
         elif args.action == "verify":
             with lease(root, key, False):

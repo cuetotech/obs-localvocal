@@ -3,7 +3,7 @@ name: LocalVocal Windows NVIDIA - tested translation fixes
 on:
   workflow_dispatch:
   push:
-    branches: [build/nvidia-translation-20261023, feat/rtx4070-sermon-captions, feat/openai-responses-contextual-sermons, diagnostics/cuda-backend-loader-20261111, feat/openai-sermon-card-storage-model-20261115, feat/offline-model-library-20261119, feat/adaptive-captions-gemini-20261129, exp/transcribe-cpp-asr-20261206, feat/translation-subsystem-modernization-20261206, exp/nemo-speech-asr-20261206, exp/combined-asr-translation-20261206, feat/managed-asr-runtimes-20261206]
+    branches: [build/nvidia-translation-20261023, feat/rtx4070-sermon-captions, feat/openai-responses-contextual-sermons, diagnostics/cuda-backend-loader-20261111, feat/openai-sermon-card-storage-model-20261115, feat/offline-model-library-20261119, feat/adaptive-captions-gemini-20261129, exp/transcribe-cpp-asr-20261206, feat/translation-subsystem-modernization-20261206, exp/nemo-speech-asr-20261206, exp/combined-asr-translation-20261206, feat/managed-asr-runtimes-20261206, feat/combined-managed-asr-narration-20261206]
     paths:
       - '.github/workflows/build-nvidia.yml'
       - '.github/scripts/**'
@@ -33,7 +33,7 @@ jobs:
   windows-x64-nvidia:
     name: Windows x64 NVIDIA (RelWithDebInfo)
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 100
     defaults:
       run:
         shell: pwsh
@@ -58,7 +58,7 @@ jobs:
           ctest --test-dir build-regression -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'Regression tests failed' }
 
-      - name: Test transcribe.cpp local protocol without model weights
+      - name: Test historical transcribe.cpp HTTP protocol fixtures (not shipped)
         run: |
           $ErrorActionPreference = 'Stop'
           python -m unittest discover -s tools/transcribe_cpp -p test_service.py -v
@@ -161,7 +161,30 @@ jobs:
           }
           $names | Sort-Object
 
-      - name: Stage checksum-pinned embedded Python for managed ASR
+      - name: Install pinned Vulkan SDK for isolated worker build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = Join-Path $env:RUNNER_TEMP 'vulkansdk-windows-X64-1.4.328.1.exe'
+          Invoke-WebRequest -Uri 'https://sdk.lunarg.com/sdk/download/1.4.328.1/windows/vulkansdk-windows-X64-1.4.328.1.exe' -OutFile $sdk
+          if ((Get-FileHash $sdk -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a8675df6d538079c2a719a9373994948091db785b48f142e024254e76348d16c') { throw 'Vulkan SDK hash mismatch' }
+          $sdkRoot = 'C:\VulkanSDK\1.4.328.1'
+          $install = Start-Process -FilePath $sdk -ArgumentList @('--root',$sdkRoot,'--accept-licenses','--default-answer','--confirm-command','install') -Wait -PassThru
+          if ($install.ExitCode -ne 0 -or !(Test-Path "$sdkRoot\Bin\glslc.exe")) { throw 'Pinned Vulkan SDK install failed' }
+          "VULKAN_SDK=$sdkRoot" >> $env:GITHUB_ENV
+          "$sdkRoot\Bin" >> $env:GITHUB_PATH
+
+      - name: Build and stage pinned managed transcribe.cpp workers
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $catalog = @(Get-ChildItem release/RelWithDebInfo -Recurse -File -Filter 'models_directory.json')
+          if ($catalog.Count -ne 1) { throw 'Cannot resolve plugin data directory' }
+          $stage = Join-Path $catalog[0].Directory.Parent.FullName 'runtime'
+          ./.github/scripts/Build-TranscribeWorker.ps1 -Stage $stage
+          foreach ($name in @('transcribe-worker-cpu.exe','transcribe-worker-vulkan.exe','runtime-manifest.json','transcribe.cpp-LICENSE.txt')) {
+            if (!(Test-Path (Join-Path $stage $name))) { throw "Missing runtime payload $name" }
+          }
+
+      - name: Stage checksum-pinned embedded Python for managed NeMo
         run: |
           $ErrorActionPreference = 'Stop'
           $manager = 'release/RelWithDebInfo/data/obs-plugins/obs-localvocal/asr-manager'
@@ -171,7 +194,6 @@ jobs:
           $expected = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
           if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Python embed package checksum mismatch' }
           Expand-Archive -LiteralPath $archive -DestinationPath "$manager/python"
-          Copy-Item tools/transcribe_cpp/service.py "$manager/service.py"
           & "$manager/python/python.exe" -B "$manager/manager.py" --help
           if ($LASTEXITCODE -ne 0) { throw 'Embedded Python manager entrypoint failed' }
           & "$manager/python/python.exe" -B -m unittest discover -s tests/managed-asr -p "test_*.py" -v
@@ -181,6 +203,33 @@ jobs:
       - name: Package NVIDIA installer and ZIP
         run: |
           ./.github/scripts/Package-Windows.ps1 -Target x64 -Configuration RelWithDebInfo -Acceleration nvidia -BuildInstaller
+
+      - name: Verify managed runtime in portable ZIP
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $spec = Get-Content -Raw buildspec.json | ConvertFrom-Json
+          $zip = "release/$($spec.name)-$($spec.version)-windows-x64-nvidia.zip"
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
+          try {
+            foreach ($name in @('transcribe-worker-cpu.exe','transcribe-worker-vulkan.exe','runtime-manifest.json','transcribe.cpp-LICENSE.txt')) {
+              $matches = @($archive.Entries | Where-Object { $_.FullName.Replace('\','/').EndsWith("/runtime/$name") })
+              if ($matches.Count -ne 1) { throw "Missing or duplicate packaged $name" }
+            }
+          } finally { $archive.Dispose() }
+
+      - name: Verify NeMo manager and companion contract in portable ZIP
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $spec = Get-Content -Raw buildspec.json | ConvertFrom-Json
+          $zip = "release/$($spec.name)-$($spec.version)-windows-x64-nvidia.zip"
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
+          try {
+            foreach ($suffix in @('/asr-manager/manager.py','/asr-manager/python/python.exe','/asr-manager/python/LICENSE.txt','/companion/narration.md')) {
+              $matches = @($archive.Entries | Where-Object { $_.FullName.Replace('\','/').EndsWith($suffix) })
+              if ($matches.Count -ne 1) { throw "Missing or duplicate packaged $suffix" }
+            }
+            if (@($archive.Entries | Where-Object { $_.FullName.Replace('\','/').EndsWith('/asr-manager/service.py') }).Count -ne 0) { throw 'Retired transcribe HTTP service unexpectedly bundled' }
+          } finally { $archive.Dispose() }
 
       - name: Record provenance and checksums
         run: |
@@ -198,8 +247,8 @@ jobs:
             "Source: $env:GITHUB_SHA",
             "Run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID",
             'Configuration: Windows x64 NVIDIA RelWithDebInfo',
-            'Experimental managed ASR installer/supervisor with checksum-pinned embedded Python; upstream runtime and model downloads are explicit.',
-            'Experimental transcribe.cpp and NeMo ASR adapters enabled; CT2 native translation worker included; external services/models not bundled.',
+            'NeMo managed runtime installer/supervisor with checksum-pinned embedded Python; explicit model/runtime downloads.',
+            'Native transcribe.cpp CPU/Vulkan worker bundled; no transcribe HTTP service; CT2 translation retained. CTS narration is an optional separately distributed companion.',
             'CUDA build selection and DLL presence checked; GPU inference and OBS runtime NOT tested by CI.'
           ) | Set-Content release/BUILDINFO.txt -Encoding utf8
 
@@ -268,6 +317,8 @@ jobs:
             docs/experimental-nemo-asr.md
             docs/translation-subsystem-modernization.md
             docs/combined-asr-translation-integration.md
+            docs/managed-asr-runtimes.md
+            data/companion/narration.md
             release/BUILDINFO.txt
           if-no-files-found: error
           retention-days: 30

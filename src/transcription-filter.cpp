@@ -262,12 +262,9 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 #ifdef ENABLE_TRANSCRIBE_CPP
 			if (gf->transcribe_running.load() && gf->transcribe_muted.exchange(false))
 				discard_audio_input_locked(gf);
-			if (!gf->transcribe_running.load() && gf->whisper_context == nullptr)
-				return audio;
-#ifdef LOCALVOCAL_MANAGED_ASR
-			if (gf->transcribe_running.load() && !gf->transcribe_service_ready.load())
-				return audio; // No queued microphone audio while a managed service starts.
-#endif
+			if ((!gf->transcribe_running.load() && gf->whisper_context == nullptr) ||
+			    (gf->transcribe_running.load() && !gf->transcribe_ready.load()))
+				return audio; // Never queue old speech during model loading/restart.
 #else
 			if (gf->whisper_context == nullptr)
 				return audio;

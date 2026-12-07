@@ -23,19 +23,16 @@ class ManagedTests(unittest.TestCase):
         for pair in [("nemo","qwen","cpu"), ("transcribe_cpp","nemotron","cuda"), ("nemo","nemotron","../")]:
             with self.assertRaises(m.Failure):
                 m.profile(*pair)
-        for filename, size, digest in list(m.NEMO_ARCHIVES.values()) + list(m.TC_ARCHIVES.values()) + [m.TC_BINDINGS]:
+        for filename, size, digest in m.NEMO_ARCHIVES.values():
             self.assertTrue(m.hex64(digest))
             self.assertGreater(size, 0)
 
-    def test_metadata_requires_publisher_revision_and_lfs_hash(self):
-        meta = {"id":"publisher/model", "sha":"a"*40, "siblings":[{"rfilename":"model.gguf","lfs":{"sha256":"b"*64,"size":5}}]}
-        self.assertEqual(m.parse_model_metadata(meta, "publisher/model", "model.gguf", 5), ("a"*40, "b"*64))
-        for repo, size in [("other/model", 5), ("publisher/model", 6)]:
-            with self.assertRaises(m.Failure):
-                m.parse_model_metadata(meta, repo, "model.gguf", size)
-        meta["siblings"][0]["lfs"].pop("sha256")
+    def test_pinned_model_and_reject_retired_http_profile(self):
+        revision, digest = m.model_pin("nemotron")
+        self.assertTrue(m.hex40(revision))
+        self.assertTrue(m.hex64(digest))
         with self.assertRaises(m.Failure):
-            m.parse_model_metadata(meta, "publisher/model", "model.gguf", 5)
+            m.profile("transcribe_cpp", "sensevoice", "cuda")
 
     def test_https_and_redirect_policy(self):
         self.assertEqual(m.trusted_url("https://github.com/a/b"), "https://github.com/a/b")

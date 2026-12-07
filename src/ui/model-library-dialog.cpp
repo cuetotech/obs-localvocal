@@ -32,7 +32,11 @@ void open_localvocal_model_library(QWidget *parent, ModelType initial_type)
 	auto *category = new QComboBox(&dialog);
 	category->addItem("Speech recognition", static_cast<int>(MODEL_TYPE_TRANSCRIPTION));
 	category->addItem("Local translation", static_cast<int>(MODEL_TYPE_TRANSLATION));
-	category->setCurrentIndex(initial_type == MODEL_TYPE_TRANSLATION ? 1 : 0);
+	#ifdef ENABLE_TRANSCRIBE_CPP
+	category->addItem("Speech recognition (transcribe.cpp GGUF)",static_cast<int>(MODEL_TYPE_TRANSCRIPTION_GGUF));
+	#endif
+	const int initial=category->findData(static_cast<int>(initial_type));
+	category->setCurrentIndex(initial>=0?initial:0);
 	layout->addWidget(category);
 	auto *query = new QLineEdit(&dialog);
 	query->setPlaceholderText("Search model names, languages, or descriptions...");

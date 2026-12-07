@@ -1068,19 +1068,17 @@ static bool asr_backend_visibility(obs_properties_t *props, obs_property_t *, ob
 	visible("whisper_params_group", whisper && advanced);
 	visible("partial_group", whisper && advanced);
 	visible("whisper_language_select", !transcribe);
+#ifdef ENABLE_TRANSCRIBE_CPP
+	visible("transcribe_device_ordinal", transcribe && std::string(obs_data_get_string(settings, "transcribe_device")) == "vulkan");
+#endif
 #ifdef LOCALVOCAL_MANAGED_ASR
 	const bool managed = obs_data_get_bool(settings, "asr_managed");
-	visible("asr_managed", !whisper);
-	visible("asr_managed_device", !whisper && managed);
-	visible("asr_managed_info", !whisper && managed);
-	visible("transcribe_managed_model", transcribe && managed);
-	visible("transcribe_managed_device_id", transcribe && managed && advanced);
+	visible("asr_managed", nemo);
+	visible("asr_managed_device", nemo && managed);
+	visible("asr_managed_info", nemo && managed);
+	visible("manage_asr_engines", nemo);
 	visible("nemo_managed_gpu", nemo && managed && advanced);
 	visible("nemo_right_context", nemo && managed && advanced);
-	visible("transcribe_port", transcribe && !managed);
-	visible("transcribe_model_id", transcribe && !managed);
-	visible("transcribe_token_file", transcribe && !managed);
-	visible("transcribe_backend_info", transcribe && !managed);
 	visible("nemo_port", nemo && !managed);
 #endif
 	for (const auto *key : {"vad_mode", "vad_threshold", "duration_filter_threshold", "segment_duration"})
@@ -1094,12 +1092,12 @@ static void add_asr_backend_properties(obs_properties_t *props)
 		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(selector, "Whisper.cpp (default)", "whisper");
 #ifdef LOCALVOCAL_MANAGED_ASR
-	obs_properties_add_button2(props, "manage_asr_engines", "Manage ASR engines (install / verify / remove)",
+	obs_properties_add_button2(props, "manage_asr_engines", "Manage NeMo engine (install / verify / remove)",
 		[](obs_properties_t *, obs_property_t *, void *) {
 			localvocal::asr::open_managed_asr_manager((QWidget *)obs_frontend_get_main_window());
 			return false;
 		}, nullptr);
-	auto *mode = obs_properties_add_bool(props, "asr_managed", "Automatically run installed local ASR service");
+	auto *mode = obs_properties_add_bool(props, "asr_managed", "Automatically run installed NeMo service");
 	obs_property_set_modified_callback(mode, asr_backend_visibility);
 	auto *device = obs_properties_add_list(props, "asr_managed_device", "Local ASR device",
 		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -1107,32 +1105,47 @@ static void add_asr_backend_properties(obs_properties_t *props)
 	obs_property_list_add_string(device, "Vulkan", "vulkan");
 	obs_property_list_add_string(device, "CPU", "cpu");
 	obs_properties_add_text(props, "asr_managed_info",
-		"Install the matching model and device in Manage ASR engines. Enable or re-enable the filter to start it. No automatic downloads.",
+		"Install the matching device in Manage NeMo engine. Enable or re-enable the filter to start it. No automatic downloads.",
 		OBS_TEXT_INFO);
 #endif
 #ifdef ENABLE_TRANSCRIBE_CPP
-	obs_property_list_add_string(selector, "transcribe.cpp (experimental local service)", "transcribe_cpp");
+	obs_property_list_add_string(selector, "transcribe.cpp (experimental native worker)", "transcribe_cpp");
 	{
 	auto *group = obs_properties_create();
 	obs_properties_add_group(props, "transcribe_options", "transcribe.cpp experimental", OBS_GROUP_NORMAL, group);
-#ifdef LOCALVOCAL_MANAGED_ASR
-	auto *managed_model = obs_properties_add_list(group, "transcribe_managed_model", "Managed speech model",
+	auto *models = obs_properties_add_list(group, "transcribe_model", "Installed speech model",
 		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(managed_model, "SenseVoice Small Q8", "sensevoice");
-	obs_property_list_add_string(managed_model, "Qwen3-ASR 0.6B Q8", "qwen");
-	obs_properties_add_text(group, "transcribe_managed_device_id", "Exact device ID (optional, advanced)", OBS_TEXT_DEFAULT);
-#endif
+	for (const auto &model : get_sorted_models_info(MODEL_TYPE_TRANSCRIPTION_GGUF))
+		if (localvocal::model_installed_locally(model))
+			obs_property_list_add_string(models, model.friendly_name.c_str(), model.friendly_name.c_str());
+	obs_properties_add_button2(group, "manage_transcribe_models", "Manage Models (search / download)",
+		[](obs_properties_t *props, obs_property_t *, void *) {
+			open_localvocal_model_library((QWidget *)obs_frontend_get_main_window(), MODEL_TYPE_TRANSCRIPTION_GGUF);
+			if (auto *selector = obs_properties_get(props, "transcribe_model")) {
+				obs_property_list_clear(selector);
+				for (const auto &model : get_sorted_models_info(MODEL_TYPE_TRANSCRIPTION_GGUF))
+					if (localvocal::model_installed_locally(model))
+						obs_property_list_add_string(selector, model.friendly_name.c_str(), model.friendly_name.c_str());
+			}
+			return true;
+		}, nullptr);
+	auto *native_device = obs_properties_add_list(group, "transcribe_device", "Recognition device",
+		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(native_device, "CPU", "cpu");
+	obs_property_list_add_string(native_device, "Vulkan GPU", "vulkan");
+	obs_properties_add_int(group, "transcribe_device_ordinal", "Vulkan GPU ordinal", 0, 15, 1);
+	obs_property_set_modified_callback(native_device, [](obs_properties_t *props, obs_property_t *, obs_data_t *s) {
+		if (auto *prop = obs_properties_get(props, "transcribe_device_ordinal"))
+			obs_property_set_visible(prop, std::string(obs_data_get_string(s, "transcribe_device")) == "vulkan");
+		return true;
+	});
 	auto *lang = obs_properties_add_list(group, "transcribe_language",
 		"transcribe.cpp source language", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(lang, "Korean", "ko");
 	obs_property_list_add_string(lang, "English", "en");
-	obs_properties_add_int(group, "transcribe_port", "transcribe.cpp loopback port", 1024, 65535, 1);
-	obs_properties_add_text(group, "transcribe_model_id", "Expected service model ID", OBS_TEXT_DEFAULT);
-	obs_properties_add_path(group, "transcribe_token_file", "Local service token file",
-		OBS_PATH_FILE, "Token (*.txt)", nullptr);
 	obs_properties_add_int(group, "transcribe_timeout_ms", "Inference timeout (ms)", 1000, 10000, 500);
 	obs_properties_add_text(group, "transcribe_backend_info",
-		"Start the matching local service separately. Finalized segments only; Whisper model and decoding settings do not apply.",
+		"Native worker starts automatically. Install an approved GGUF in Manage Models. Finalized VAD segments only; Whisper decoding settings do not apply.",
 		OBS_TEXT_INFO);
 
 	obs_property_set_visible(obs_properties_get(props, "transcribe_options"), false);
@@ -1243,8 +1256,6 @@ void transcription_filter_defaults(obs_data_t *s)
 #ifdef LOCALVOCAL_MANAGED_ASR
 	obs_data_set_default_bool(s, "asr_managed", true);
 	obs_data_set_default_string(s, "asr_managed_device", "cuda");
-	obs_data_set_default_string(s, "transcribe_managed_model", "sensevoice");
-	obs_data_set_default_string(s, "transcribe_managed_device_id", "");
 	obs_data_set_default_int(s, "nemo_managed_gpu", 0);
 	obs_data_set_default_int(s, "nemo_right_context", 1);
 #endif
@@ -1257,9 +1268,9 @@ void transcription_filter_defaults(obs_data_t *s)
 #endif
 #ifdef ENABLE_TRANSCRIBE_CPP
 	obs_data_set_default_string(s, "transcribe_language", "ko");
-	obs_data_set_default_int(s, "transcribe_port", 8767);
-	obs_data_set_default_string(s, "transcribe_model_id", "sensevoice-q8");
-	obs_data_set_default_string(s, "transcribe_token_file", "");
+	obs_data_set_default_string(s, "transcribe_model", "Nemotron 3.5 ASR 0.6B Q8 (751 MB)");
+	obs_data_set_default_string(s, "transcribe_device", "vulkan");
+	obs_data_set_default_int(s, "transcribe_device_ordinal", 0);
 	obs_data_set_default_int(s, "transcribe_timeout_ms", 5000);
 #endif
 	obs_data_set_default_string(s, "whisper_language_select", "en");

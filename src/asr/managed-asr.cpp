@@ -1,5 +1,5 @@
 #include "managed-asr.h"
-#include "transcribe-contract.h"
+#include "nemo-contract.h"
 #include "plugin-support.h"
 #include <obs-module.h>
 #include <QComboBox>
@@ -60,7 +60,7 @@ ManagedOptions dialog_options(QComboBox *model, QComboBox *device)
     ManagedOptions o;
     o.enabled = true;
     o.model = model->currentData().toString().toStdString();
-    o.backend = o.model == "nemotron" ? "nemo" : "transcribe_cpp";
+    o.backend = "nemo";
     o.device = device->currentData().toString().toStdString();
     return o;
 }
@@ -78,9 +78,8 @@ ManagedOptions read_managed_options(obs_data *s, const std::string &backend)
     ManagedOptions o;
     o.enabled = obs_data_get_bool(s, "asr_managed");
     o.backend = backend;
-    o.model = backend == "nemo" ? "nemotron" : obs_data_get_string(s, "transcribe_managed_model");
+    o.model = "nemotron";
     o.device = obs_data_get_string(s, "asr_managed_device");
-    o.device_id = obs_data_get_string(s, "transcribe_managed_device_id");
     o.gpu = static_cast<int>(obs_data_get_int(s, "nemo_managed_gpu"));
     o.right_context = static_cast<int>(obs_data_get_int(s, "nemo_right_context"));
     o.endpoint = static_cast<int>(obs_data_get_int(s, "nemo_endpoint_ms"));
@@ -90,9 +89,8 @@ ManagedOptions read_managed_options(obs_data *s, const std::string &backend)
 bool valid_managed_options(const ManagedOptions &o)
 {
     return o.enabled && (o.device == "cuda" || o.device == "cpu" || o.device == "vulkan") &&
-        ((o.backend == "nemo" && o.model == "nemotron") ||
-         (o.backend == "transcribe_cpp" && (o.model == "sensevoice" || o.model == "qwen"))) &&
-        o.device_id.size() <= 256 && o.gpu >= 0 && o.gpu <= 15 &&
+        o.backend == "nemo" && o.model == "nemotron" &&
+        o.device_id.empty() && o.gpu >= 0 && o.gpu <= 15 &&
         (o.right_context == 0 || o.right_context == 1 || o.right_context == 3 ||
          o.right_context == 6 || o.right_context == 13) && o.endpoint >= 200 && o.endpoint <= 2000;
 }
@@ -135,10 +133,9 @@ bool ManagedProcess::start(const ManagedOptions &o, const std::function<bool()> 
             port_ = obj.value("port").toInt();
             model_ = obj.value("model").toString().toStdString();
             token_ = obj.value("token").toString().toStdString();
-            const auto expected = o.backend == "nemo" ? "somang-nemotron-3.5-q8" : o.model;
+            const auto expected = std::string(model_id);
             if (port_ < 1024 || port_ > 65535 || model_ != expected ||
-                (o.backend == "transcribe_cpp" && !valid_transcribe_secret(token_)) ||
-                (o.backend == "nemo" && !token_.empty()) || !alive() || cancelled()) {
+                !token_.empty() || !alive() || cancelled()) {
                 stop();
                 return false;
             }
@@ -177,7 +174,7 @@ void ManagedProcess::stop()
 void open_managed_asr_manager(QWidget *parent)
 {
     QDialog dialog(parent);
-    dialog.setWindowTitle("LocalVocal - Manage ASR engines");
+    dialog.setWindowTitle("LocalVocal - Manage NeMo engine");
     dialog.resize(540, 260);
     auto *layout = new QVBoxLayout(&dialog);
     auto *intro = new QLabel("Install a local speech engine and model. Choose the same model and device in the filter. "
@@ -186,8 +183,6 @@ void open_managed_asr_manager(QWidget *parent)
     layout->addWidget(intro);
     auto *model = new QComboBox(&dialog);
     model->addItem("NeMo - Nemotron 3.5 Q8 (OpenMDW-1.1)", "nemotron");
-    model->addItem("transcribe.cpp - SenseVoice Small Q8 (FunASR model-license)", "sensevoice");
-    model->addItem("transcribe.cpp - Qwen3-ASR 0.6B Q8 (Apache-2.0)", "qwen");
     layout->addWidget(model);
     auto *device = new QComboBox(&dialog);
     device->addItem("NVIDIA CUDA", "cuda");
