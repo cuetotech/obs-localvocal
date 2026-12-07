@@ -50,6 +50,10 @@ bool translation_options_callback(obs_properties_t *props, obs_property_t *prope
 	}
 	const bool is_external =
 		(strcmp(obs_data_get_string(settings, "translate_model"), "!!!external!!!") == 0);
+	const bool is_ct2 = strcmp(obs_data_get_string(settings, "translate_model"),
+		"whisper-based-translation") != 0;
+	for (const auto *name : {"translation_device", "translation_cuda_index", "translation_cpu_threads"})
+		obs_property_set_visible(obs_properties_get(props, name), translate_enabled && is_ct2);
 	obs_property_set_visible(obs_properties_get(props, "translation_model_path_external"),
 				 is_external && translate_enabled);
 	return true;
@@ -277,6 +281,9 @@ bool translation_external_model_selection(obs_properties_t *props, obs_property_
 	obs_property_set_visible(obs_properties_get(props, "translate_input_tokenization_style"),
 				 !is_whisper && is_advanced);
 	obs_property_set_visible(obs_properties_get(props, "translate_output"), !is_whisper);
+	for (const auto *name : {"translation_device", "translation_cuda_index", "translation_cpu_threads"})
+		obs_property_set_visible(obs_properties_get(props, name),
+			obs_data_get_bool(settings, "translate") && !is_whisper);
 	return true;
 }
 
@@ -621,6 +628,15 @@ void add_translation_group_properties(obs_properties_t *ppts)
 	obs_property_set_modified_callback(prop_translate_model,
 					   translation_external_model_selection);
 	// add target language selection
+	auto *translation_device = obs_properties_add_list(translation_group, "translation_device",
+		"CTranslate2 device", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(translation_device, "Build default (legacy)", -1);
+	obs_property_list_add_int(translation_device, "CPU", 0);
+	obs_property_list_add_int(translation_device, "CUDA", 1);
+	obs_properties_add_int(translation_group, "translation_cuda_index",
+		"CTranslate2 CUDA device index (CUDA only)", 0, 15, 1);
+	obs_properties_add_int(translation_group, "translation_cpu_threads",
+		"CTranslate2 CPU threads (0 = runtime default)", 0, 64, 1);
 	obs_property_t *prop_tgt = obs_properties_add_list(
 		translation_group, "translate_target_language", MT_("target_language"),
 		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -1107,6 +1123,9 @@ void transcription_filter_defaults(obs_data_t *s)
 	obs_data_set_default_bool(s, "translate_only_full_sentences", true);
 	obs_data_set_default_string(s, "translate_model", "whisper-based-translation");
 	obs_data_set_default_string(s, "translation_model_path_external", "");
+	obs_data_set_default_int(s, "translation_device", -1);
+	obs_data_set_default_int(s, "translation_cuda_index", 0);
+	obs_data_set_default_int(s, "translation_cpu_threads", 0);
 	obs_data_set_default_int(s, "translate_input_tokenization_style", INPUT_TOKENIZAION_M2M100);
 	obs_data_set_default_double(s, "translation_sampling_temperature", 0.1);
 	obs_data_set_default_double(s, "translation_repetition_penalty", 2.0);

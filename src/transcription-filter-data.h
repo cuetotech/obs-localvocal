@@ -21,6 +21,7 @@
 
 #include "translation/translation.h"
 #include "translation/translation-includes.h"
+#include "translation/native-translation-engine.h"
 #include "whisper-utils/silero-vad-onnx.h"
 #include "whisper-utils/whisper-processing.h"
 #include "whisper-utils/audio-timing.h"
@@ -242,7 +243,12 @@ struct transcription_filter_data {
 	std::condition_variable wshiper_thread_cv;
 	std::optional<std::condition_variable> input_cv;
 
-	// translation context
+	// Dedicated native destination. Engine lifetime extends through worker shutdown.
+	localvocal::NativeTranslationConfig native_config;
+	std::shared_ptr<localvocal::NativeTranslationEngine> native_engine;
+	std::unique_ptr<localvocal::TranslationCaptionPipeline<CloudCaptionContext>> native_pipeline;
+	uint64_t native_audit_instance = localvocal::next_caption_audit_filter_id();
+	// Retained for standalone offline test harness.
 	struct translation_context translation_ctx;
 	std::string translation_model_index;
 	std::string translation_model_path_external;

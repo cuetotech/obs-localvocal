@@ -17,8 +17,7 @@ void build_and_enable_translation(struct transcription_filter_data *gf,
 				  const std::string &model_file_path,
 				  const ctranslate2::TranslationOptions *options)
 {
-	std::lock_guard<std::mutex> lock(gf->whisper_ctx_mutex);
-
+	// Offline test harness initializes before recognition starts. OBS uses the independent worker.
 	gf->translation_ctx.local_model_folder_path = model_file_path;
 	if (build_translation_context(gf->translation_ctx) ==
 	    OBS_POLYGLOT_TRANSLATION_INIT_SUCCESS) {
@@ -93,16 +92,27 @@ int build_translation_context(struct translation_context &translation_ctx)
 		obs_log(LOG_INFO, "Loading CT2 model from %s", local_model_path.c_str());
 
 #ifdef POLYGLOT_WITH_CUDA
-		ctranslate2::Device device = ctranslate2::Device::CUDA;
-		obs_log(LOG_INFO, "CT2 Using CUDA");
+		constexpr bool build_cuda = true;
 #else
-		ctranslate2::Device device = ctranslate2::Device::CPU;
-		obs_log(LOG_INFO, "CT2 Using CPU");
+		constexpr bool build_cuda = false;
 #endif
-
+		const auto &config = translation_ctx.placement;
+		const int cuda_count = localvocal::native_cuda_requested(config.device, build_cuda)
+			? ctranslate2::get_device_count(ctranslate2::Device::CUDA) : 0;
+		const auto placement = localvocal::resolve_native_placement(config, build_cuda, cuda_count);
+		if (!placement)
+			throw std::runtime_error("Requested CT2 device or thread configuration is unavailable");
+		const auto device = placement->cuda ? ctranslate2::Device::CUDA : ctranslate2::Device::CPU;
+		ctranslate2::ReplicaPoolConfig pool;
+		pool.num_threads_per_replica = static_cast<size_t>(config.cpu_threads);
 		translation_ctx.translator.reset(new ctranslate2::Translator(
-			local_model_path, device, ctranslate2::ComputeType::AUTO));
-		obs_log(LOG_INFO, "CT2 Model loaded");
+			local_model_path, device, ctranslate2::ComputeType::AUTO,
+			std::vector<int>{placement->index}, false, pool));
+		const auto &effective = translation_ctx.translator->get_first_replica().model();
+		if (!effective || effective->device() != device || effective->device_index() != placement->index)
+			throw std::runtime_error("CT2 effective placement differs from requested placement");
+		obs_log(LOG_INFO, "CT2 Model loaded: effective_device=%s index=%d requested_cpu_threads=%d",
+			placement->cuda ? "CUDA" : "CPU", placement->index, config.cpu_threads);
 
 		translation_ctx.options.reset(new ctranslate2::TranslationOptions);
 		translation_ctx.options->beam_size = 1;
@@ -120,7 +130,8 @@ int build_translation_context(struct translation_context &translation_ctx)
 }
 
 int translate(struct translation_context &translation_ctx, const std::string &text,
-	      const std::string &source_lang, const std::string &target_lang, std::string &result)
+	      const std::string &source_lang, const std::string &target_lang, std::string &result,
+	      bool remember_context)
 {
 	const auto start = std::chrono::steady_clock::now();
 	result.clear();
@@ -167,11 +178,13 @@ int translate(struct translation_context &translation_ctx, const std::string &te
 
 		const std::string result_ = translation_ctx.detokenizer(translation_tokens);
 		result = remove_start_punctuation(result_);
-
-		// Commit paired context only after successful inference and decoding.
-		if (translation_ctx.input_tokenization_style == INPUT_TOKENIZAION_M2M100)
+		if (result.empty())
+			throw std::runtime_error("CT2 returned empty decoded translation");
+		// Only successful finalized source speech advances paired discourse.
+		if (remember_context && translation_ctx.input_tokenization_style == INPUT_TOKENIZAION_M2M100) {
 			translation_ctx.last_input_tokens.push_back(new_input_tokens);
-		translation_ctx.last_translation_tokens.push_back(translation_tokens);
+			translation_ctx.last_translation_tokens.push_back(translation_tokens);
+		}
 		const size_t context_limit = translation_ctx.add_context > 0
 			? static_cast<size_t>(translation_ctx.add_context) : 0;
 		while (translation_ctx.last_input_tokens.size() > context_limit)

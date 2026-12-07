@@ -327,6 +327,8 @@ void transcription_filter_destroy(void *data)
 	gf->model_callbacks->close();
 	gf->active = false;
 	gf->cloud_pipeline.stop();
+	if (gf->native_pipeline)
+		gf->native_pipeline->stop();
 	shutdown_whisper_thread(gf);
 
 	if (gf->resampler_to_whisper) {
@@ -392,6 +394,8 @@ void transcription_filter_update(void *data, obs_data_t *s)
 		static_cast<struct transcription_filter_data *>(data);
 	std::unique_lock<std::mutex> settings_lock(gf->settings_mutex);
 	++gf->caption_generation;
+	if (gf->native_pipeline)
+		gf->native_pipeline->reset();
 	obs_log(gf->log_level, "LocalVocal filter update");
 
 	gf->log_level = (int)obs_data_get_int(s, "log_level");
@@ -598,9 +602,12 @@ void transcription_filter_update(void *data, obs_data_t *s)
 
 	bool new_translate = obs_data_get_bool(s, "translate");
 	gf->target_lang = obs_data_get_string(s, "translate_target_language");
-	gf->translation_ctx.add_context = (int)obs_data_get_int(s, "translate_add_context");
-	gf->translation_ctx.input_tokenization_style =
-		(InputTokenizationStyle)obs_data_get_int(s, "translate_input_tokenization_style");
+	gf->native_config.context_sentences = static_cast<int>(
+		std::clamp<long long>(obs_data_get_int(s, "translate_add_context"), 0, 5));
+	gf->native_config.style = (InputTokenizationStyle)obs_data_get_int(s, "translate_input_tokenization_style");
+	gf->native_config.placement.device = static_cast<localvocal::NativeDevice>(obs_data_get_int(s, "translation_device"));
+	gf->native_config.placement.cuda_index = static_cast<int>(obs_data_get_int(s, "translation_cuda_index"));
+	gf->native_config.placement.cpu_threads = static_cast<int>(obs_data_get_int(s, "translation_cpu_threads"));
 	gf->translate_only_full_sentences = obs_data_get_bool(s, "translate_only_full_sentences");
 	text_output_source_update(obs_data_get_string(s, "translate_output"),
 				  gf->translation_output, gf);
@@ -622,6 +629,7 @@ void transcription_filter_update(void *data, obs_data_t *s)
 	translation_options.max_input_length =
 		(int)obs_data_get_int(s, "translation_max_input_length");
 
+	gf->native_config.options = translation_options;
 	if (new_translate) {
 		if (new_translate != gf->translate ||
 		    new_translate_model_index != gf->translation_model_index ||
@@ -643,12 +651,8 @@ void transcription_filter_update(void *data, obs_data_t *s)
 		gf->translate = false;
 	}
 
-	// Update an already loaded model under the same lock used by inference.
-	{
-		std::lock_guard<std::mutex> lock(gf->whisper_ctx_mutex);
-		if (gf->translate && gf->translation_ctx.options)
-			*gf->translation_ctx.options = translation_options;
-	}
+	if (!gf->translate)
+		gf->native_config.model_path.clear();
 
 	// One-time migration of the old shared cloud key to the provider that
 	// actually owned it. Keep legacy key for older plugin builds/other providers.
@@ -689,6 +693,17 @@ void transcription_filter_update(void *data, obs_data_t *s)
 		gf->cloud_caption_options.max_age = std::chrono::milliseconds(
 			std::clamp<long long>(obs_data_get_int(s, "english_max_age"), 6000, 30000));
 		gf->cloud_pipeline.configure(gf->cloud_caption_options);
+		if (gf->native_pipeline) {
+			const auto config = gf->native_config;
+			const auto engine = gf->native_engine;
+			const bool enabled = gf->translate;
+			gf->native_pipeline->configure(gf->cloud_caption_options, [engine, config, enabled] {
+				if (enabled)
+					engine->prepare(config);
+				else
+					engine->release();
+			});
+		}
 		obs_log(LOG_INFO, "Cloud caption configuration: filter=%llu readable=%d adaptive_grouping=%d line_chars=%zu cps=%zu min_dwell_ms=%lld max_dwell_ms=%lld max_age_ms=%lld",
 			static_cast<unsigned long long>(gf->audit_filter_instance),
 			static_cast<int>(gf->cloud_caption_options.readable),

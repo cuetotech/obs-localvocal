@@ -15,7 +15,7 @@
 namespace localvocal {
 // One translator preserves submission order. Presentation has its own thread so reading
 // time never holds up inference/network work. Neither worker needs an OBS filter pointer.
-template<class Context> class CloudCaptionPipeline {
+template<class Context> class TranslationCaptionPipeline {
 public:
 	using Clock = std::chrono::steady_clock;
 	using Cancel = std::shared_ptr<std::atomic<bool>>;
@@ -31,12 +31,15 @@ public:
 		CaptionAuditTrace audit;
 		// Optional source-update acknowledgement for audit only. Existing callbacks remain valid.
 		std::shared_ptr<std::atomic<bool>> publish_ack;
+		bool completion_only = false; // Legacy adapter delivers partials and finals.
 	};
 	struct Completion {
 		uint64_t sequence;
 		Context context;
 		std::string text;
 		std::chrono::milliseconds queue_time, translation_time;
+		Clock::time_point expires_at;
+		bool completion_only;
 	};
 	struct Stats {
 		uint64_t submitted = 0, translated = 0, cached = 0, failed = 0, expired = 0,
@@ -45,7 +48,7 @@ public:
 		uint64_t grouped = 0; // Additional finalized entries displayed in a shared page.
 	};
 
-	CloudCaptionPipeline()
+	TranslationCaptionPipeline()
 	{
 		worker_ = std::thread([this] { translate_loop(); });
 		try {
@@ -60,16 +63,18 @@ public:
 			throw;
 		}
 	}
-	~CloudCaptionPipeline() { stop(); }
-	CloudCaptionPipeline(const CloudCaptionPipeline &) = delete;
-	CloudCaptionPipeline &operator=(const CloudCaptionPipeline &) = delete;
+	~TranslationCaptionPipeline() { stop(); }
+	TranslationCaptionPipeline(const TranslationCaptionPipeline &) = delete;
+	TranslationCaptionPipeline &operator=(const TranslationCaptionPipeline &) = delete;
 
-	void configure(CaptionOptions options)
+	void configure(CaptionOptions options, std::function<void()> control = {})
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		invalidate_locked();
 		options.capacity = std::max<size_t>(1, options.capacity);
 		options_ = options;
+		control_ = std::move(control);
+		cv_.notify_all();
 	}
 	void reset()
 	{
@@ -189,9 +194,21 @@ private:
 	{
 		std::unique_lock<std::mutex> lock(mutex_);
 		while (!stopping_) {
-			cv_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
+			cv_.wait(lock, [this] { return stopping_ || control_ || !pending_.empty(); });
 			if (stopping_)
 				break;
+			// Lifecycle work has priority and executes without the queue mutex.
+			if (control_) {
+				auto control = std::move(control_);
+				control_ = {};
+				lock.unlock();
+				bool failed = false;
+				try { control(); } catch (...) { failed = true; }
+				lock.lock();
+				if (failed)
+					++stats_.failed;
+				continue;
+			}
 			auto work = std::move(pending_.front());
 			pending_.pop_front();
 			const auto started = Clock::now();
@@ -247,7 +264,7 @@ private:
 			emit_caption_audit(work.request.audit, "translation_completed", work.sequence,
 					   work.generation, work.submitted, result, false, nullptr,
 					   age.count(), elapsed, was_cached, true);
-			if (work.request.final) {
+			if (work.request.final || work.request.completion_only) {
 				if (completed_.size() == options.capacity) {
 					++stats_.archive_overflow;
 					emit_caption_audit(work.request.audit, "archive_overflow", work.sequence,
@@ -258,9 +275,12 @@ private:
 							      result, age,
 							      std::chrono::duration_cast<
 								      std::chrono::milliseconds>(
-								      Clock::now() - started)});
+								      Clock::now() - started),
+								      work.submitted + options.max_age, work.request.completion_only});
 				}
 			}
+			if (work.request.completion_only)
+				continue;
 			if (Clock::now() - work.submitted >= options.max_age ||
 			    ready_.size() == options.capacity) {
 				emit_caption_audit(work.request.audit,
@@ -395,6 +415,7 @@ private:
 	Cancel cancel_ = std::make_shared<std::atomic<bool>>(false);
 	CaptionOptions options_;
 	Stats stats_;
+	std::function<void()> control_;
 	std::deque<Work> pending_;
 	std::deque<Ready> ready_;
 	std::deque<Completion> completed_;
@@ -402,4 +423,6 @@ private:
 	Publish clear_;
 	std::thread worker_, presenter_;
 };
+// Retain source compatibility with the existing cloud adapter.
+template<class Context> using CloudCaptionPipeline = TranslationCaptionPipeline<Context>;
 } // namespace localvocal

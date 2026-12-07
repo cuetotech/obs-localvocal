@@ -6,6 +6,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include "native-device-policy.h"
 
 enum InputTokenizationStyle { INPUT_TOKENIZAION_M2M100 = 0, INPUT_TOKENIZAION_T5 };
 
@@ -29,8 +30,9 @@ struct translation_context {
 	std::deque<std::vector<std::string>> last_input_tokens;
 	std::deque<std::vector<std::string>> last_translation_tokens;
 	// How many sentences to use as context for the next translation
-	int add_context;
-	InputTokenizationStyle input_tokenization_style;
+	int add_context = 0;
+	InputTokenizationStyle input_tokenization_style = INPUT_TOKENIZAION_M2M100;
+	localvocal::NativeDeviceConfig placement;
 };
 
 int build_translation_context(struct translation_context &translation_ctx);
@@ -39,7 +41,8 @@ void build_and_enable_translation(struct transcription_filter_data *gf,
 				  const ctranslate2::TranslationOptions *options = nullptr);
 
 int translate(struct translation_context &translation_ctx, const std::string &text,
-	      const std::string &source_lang, const std::string &target_lang, std::string &result);
+	      const std::string &source_lang, const std::string &target_lang, std::string &result,
+	      bool remember_context = true);
 
 #define OBS_POLYGLOT_TRANSLATION_INIT_FAIL -1
 #define OBS_POLYGLOT_TRANSLATION_INIT_SUCCESS 0
