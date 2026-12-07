@@ -59,11 +59,12 @@ async def replay(ref, path, args):
                     if not pcm:
                         break
                     # Deliver each packet only once its samples would have been captured.
-                    sent += len(pcm) // 2
-                    target = origin + sent / RATE
+                    next_sent = sent + len(pcm) // 2
+                    target = origin + next_sent / RATE
                     await asyncio.sleep(max(0, target - time.monotonic()))
                     if time.monotonic() - target > 2.0:
                         raise TimeoutError("replay fell behind real time")
+                    sent = next_sent
                     await asyncio.wait_for(ws.send(pcm), 2)
                 committed = True
                 await ws.send('{"type":"input_audio_buffer.commit"}')

@@ -259,6 +259,9 @@ void clear_nemo_input(transcription_filter_data *gf)
 	gf->nemo_accept_audio = false;
 	std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex);
 	clear_locked(gf);
+	// Only called after Whisper has joined or by the NeMo worker.
+	deque_pop_front(&gf->resampled_buffer, nullptr, gf->resampled_buffer.size);
+	deque_pop_front(&gf->whisper_buffer, nullptr, gf->whisper_buffer.size);
 	gf->clear_buffers = false;
 	gf->nemo_input_gap = false;
 }

@@ -844,11 +844,16 @@ void transcription_filter_update(void *data, obs_data_t *s)
 	const bool select_nemo = localvocal::asr::backend_from_setting(
 		obs_data_get_string(s, "asr_backend")) == localvocal::asr::Backend::Nemo;
 	if (select_nemo) {
-		gf->nemo_selected = true;
+		const bool switching = !gf->nemo_selected.exchange(true);
 		gf->nemo_accept_audio = false;
 		gf->model_callbacks->cancel(0);
 		shutdown_whisper_thread(gf);
 		localvocal::asr::clear_nemo_input(gf);
+		if (switching) {
+			gf->vad.reset();
+			gf->whisper_model_file_currently_loaded.clear();
+			clear_current_caption(gf);
+		}
 		if (gf->context && (obs_source_enabled(gf->context) || gf->initial_creation)) {
 			if (gf->initial_creation) gf->active = true;
 			gf->initial_creation = false;
@@ -860,6 +865,8 @@ void transcription_filter_update(void *data, obs_data_t *s)
 	if (gf->nemo_selected.load()) {
 		shutdown_whisper_thread(gf);
 		localvocal::asr::clear_nemo_input(gf);
+		gf->whisper_model_file_currently_loaded.clear();
+		clear_current_caption(gf);
 		gf->nemo_selected = false;
 	}
 #endif
