@@ -18,6 +18,9 @@
 
 #include "model-utils/model-find-utils.h"
 #include "vad-processing.h"
+#ifdef ENABLE_TRANSCRIBE_CPP
+#include "asr/transcribe-client.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -348,6 +351,10 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 	// add 50ms of silence to the beginning and end of the buffer
 	const size_t pcm32f_size = gf->whisper_buffer.size / sizeof(float);
 	const auto generation = gf->asr_batch_generation;
+#ifdef ENABLE_TRANSCRIBE_CPP
+	if (gf->transcribe_running.load() && vad_state == VAD_STATE_PARTIAL)
+		return; // never re-send or translate tentative partials
+#endif
 	if (gf->clear_buffers.load() || generation != gf->caption_generation.load() || !pcm32f_size)
 		return;
 	const auto source_span = localvocal::ordered_duration(start_offset_ms, end_offset_ms);
@@ -372,9 +379,25 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 	auto inference_start_ts = now_ms();
 	const auto audit_inference_start = std::chrono::steady_clock::now();
 
-	struct DetectionResultWithText inference_result =
-		run_whisper_inference(gf, pcm32f_data, pcm32f_size_with_silence, start_offset_ms,
-				      end_offset_ms, vad_state);
+	struct DetectionResultWithText inference_result;
+#ifdef ENABLE_TRANSCRIBE_CPP
+	if (gf->transcribe_running.load()) {
+		// Existing ASR worker, no Whisper/settings mutex held over loopback I/O.
+		// Use original resampled PCM, not Whisper-specific silence padding.
+		const auto text = localvocal::asr::request_transcription(gf,
+			pcm32f_data + WHISPER_SAMPLE_RATE / 100, pcm32f_size, generation);
+		if (!text || text->empty() || !gf->transcribe_running.load() ||
+		    !gf->active.load() || gf->transcribe_muted.load() ||
+		    gf->clear_buffers.load() || generation != gf->caption_generation.load()) {
+			bfree(pcm32f_data);
+			return;
+		}
+		inference_result = {DETECTION_RESULT_SPEECH, *text, start_offset_ms, end_offset_ms,
+			{}, gf->transcribe_config.language};
+	} else
+#endif
+		inference_result = run_whisper_inference(gf, pcm32f_data, pcm32f_size_with_silence,
+			start_offset_ms, end_offset_ms, vad_state);
 	// output inference result to a text source
 	inference_result.audit_asr_inference_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::steady_clock::now() - audit_inference_start).count();
@@ -423,8 +446,12 @@ void whisper_loop(void *data)
 			ProfileScope("lock whisper ctx");
 			std::lock_guard<std::mutex> lock(gf->whisper_ctx_mutex);
 			ProfileScope("locked whisper ctx");
-			if (gf->whisper_context == nullptr) {
-				obs_log(LOG_WARNING, "Whisper context is null, exiting thread");
+			if (gf->whisper_context == nullptr
+#ifdef ENABLE_TRANSCRIBE_CPP
+			    && !gf->transcribe_running.load()
+#endif
+			    ) {
+				obs_log(LOG_WARNING, "ASR stopped, exiting thread");
 				break;
 			}
 		}
@@ -461,6 +488,13 @@ void whisper_loop(void *data)
 			}
 		}
 
+		#ifdef ENABLE_TRANSCRIBE_CPP
+		if (gf->transcribe_running.load() && (!gf->active.load() || gf->transcribe_muted.load())) {
+			drain_cloud_captions(gf);
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			continue;
+		}
+		#endif
 		if (gf->vad_mode == VAD_MODE_HYBRID) {
 			current_vad_state = hybrid_vad_segmentation(gf, current_vad_state);
 		} else if (gf->vad_mode == VAD_MODE_ACTIVE) {

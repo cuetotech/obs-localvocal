@@ -208,8 +208,12 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 		return audio;
 	}
 
-	if (gf->whisper_context == nullptr) {
-		// Whisper not initialized, just pass through
+	if (gf->whisper_context == nullptr
+#ifdef ENABLE_TRANSCRIBE_CPP
+	    && !gf->transcribe_running.load()
+#endif
+	    ) {
+		// No ASR backend initialized, just pass through
 		return audio;
 	}
 
@@ -219,13 +223,25 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 		// Check if the parent source is muted
 		obs_source_t *parent_source = obs_filter_get_parent(gf->context);
 		if (parent_source != nullptr && obs_source_muted(parent_source)) {
-			// Source is muted, do not process audio
+			// Drop in-flight alternate ASR and buffered input at the mute transition.
+#ifdef ENABLE_TRANSCRIBE_CPP
+			if (gf->transcribe_running.load() && !gf->transcribe_muted.exchange(true)) {
+				std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex);
+				discard_audio_input_locked(gf);
+			}
+#endif
 			return audio;
 		}
 	}
 
 	{
 		std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex); // scoped lock
+		#ifdef ENABLE_TRANSCRIBE_CPP
+		if (gf->transcribe_running.load() && gf->transcribe_muted.exchange(false))
+			discard_audio_input_locked(gf);
+		if (!gf->transcribe_running.load() && gf->whisper_context == nullptr)
+			return audio;
+		#endif
 		if (!audio->frames || !gf->sample_rate || audio->frames > gf->frames)
 			return audio;
 		const auto pause_epoch = localvocal_translation_epoch();
@@ -261,7 +277,11 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 		deque_push_back(&gf->info_buffer, &info, sizeof(info));
 		// Keep the live audio path bounded; trim complete packets and their paired metadata.
 		// Never wait for Google or caption dwell in this callback. Report gaps on the ASR thread.
-		if (gf->sermon_mode) {
+		if (gf->sermon_mode
+#ifdef ENABLE_TRANSCRIBE_CPP
+		    || gf->transcribe_running.load()
+#endif
+		    ) {
 			const size_t limit =
 				static_cast<size_t>(gf->sample_rate) * 10 * sizeof(float);
 			bool dropped = false;
@@ -452,6 +472,10 @@ void transcription_filter_update(void *data, obs_data_t *s)
 	gf->duration_filter_threshold = (float)obs_data_get_double(s, "duration_filter_threshold");
 	gf->segment_duration = (int)obs_data_get_int(s, "segment_duration");
 	gf->partial_transcription = obs_data_get_bool(s, "partial_group");
+#ifdef ENABLE_TRANSCRIBE_CPP
+	if (std::string(obs_data_get_string(s, "asr_backend")) == "transcribe_cpp")
+		gf->partial_transcription = false; // Only finalized VAD segments, not re-decodes.
+#endif
 	gf->partial_latency = (int)obs_data_get_int(s, "partial_latency");
 	bool new_buffered_output = obs_data_get_bool(s, "buffered_output") &&
 				   !obs_data_get_bool(s, "sermon_mode");
@@ -843,6 +867,18 @@ void transcription_filter_update(void *data, obs_data_t *s)
 	// Reload joins the inference thread, whose callback also uses settings_mutex.
 	settings_lock.unlock();
 	if (gf->context != nullptr && (obs_source_enabled(gf->context) || gf->initial_creation)) {
+		#ifdef ENABLE_TRANSCRIBE_CPP
+		const std::string asr_backend = obs_data_get_string(s, "asr_backend");
+		if (asr_backend == "transcribe_cpp" || gf->transcribe_running.load() ||
+		    (!asr_backend.empty() && asr_backend != "whisper")) {
+			update_whisper_model(gf);
+			if (gf->initial_creation) {
+				gf->active = true;
+				gf->initial_creation = false;
+			}
+			return;
+		}
+		#endif
 		if (gf->initial_creation) {
 			obs_log(LOG_INFO, "Initial filter creation and source enabled");
 
@@ -1005,6 +1041,12 @@ void transcription_filter_deactivate(void *data)
 		static_cast<struct transcription_filter_data *>(data);
 	obs_log(gf->log_level, "filter deactivated");
 	gf->active = false;
+#ifdef ENABLE_TRANSCRIBE_CPP
+	if (gf->transcribe_running.load()) {
+		std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex);
+		discard_audio_input_locked(gf);
+	}
+#endif
 }
 
 void transcription_filter_show(void *data)

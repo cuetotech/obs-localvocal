@@ -208,7 +208,11 @@ vad_state vad_based_segmentation(transcription_filter_data *gf, vad_state last_v
 			last_vad_state = current;
 			continue;
 		}
-		if (gf->sermon_mode && gf->whisper_buffer.size / sizeof(float) >=
+		if ((gf->sermon_mode
+#ifdef ENABLE_TRANSCRIBE_CPP
+		     || gf->transcribe_running.load()
+#endif
+		     ) && gf->whisper_buffer.size / sizeof(float) >=
 				static_cast<size_t>(gf->segment_duration) * WHISPER_SAMPLE_RATE / 1000) {
 			run_inference_and_callbacks(gf, current.start_ts_offest_ms, current.end_ts_offset_ms,
 						    VAD_STATE_WAS_ON);

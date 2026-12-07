@@ -518,8 +518,11 @@ void set_text_callback(uint64_t possible_end_ts, struct transcription_filter_dat
 	std::string str_copy = result.text;
 
 	// recondition the text - only if the output is not English
-	if (gf->whisper_params.language != nullptr &&
-	    strcmp(gf->whisper_params.language, "en") != 0) {
+	if (
+#ifdef ENABLE_TRANSCRIBE_CPP
+	    gf->transcribe_running.load() ? result.language != "en" :
+#endif
+	    (gf->whisper_params.language != nullptr && strcmp(gf->whisper_params.language, "en") != 0)) {
 		str_copy = fix_utf8(str_copy);
 	} else {
 		// only remove leading and trailing non-alphanumeric characters if the output is English
@@ -946,6 +949,10 @@ void media_pause_callback(void *data_, calldata_t *cd)
 	transcription_filter_data *gf_ = static_cast<struct transcription_filter_data *>(data_);
 	obs_log(gf_->log_level, "media_pause");
 	gf_->active = false;
+#ifdef ENABLE_TRANSCRIBE_CPP
+	if (gf_->transcribe_running.load())
+		reset_caption_state(gf_);
+#endif
 }
 
 void media_restart_callback(void *data_, calldata_t *cd)

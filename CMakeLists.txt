@@ -7,6 +7,7 @@ project(${_name} VERSION ${_version})
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
 option(ENABLE_QT "Use Qt functionality" ON)
 option(ENABLE_TESTS "Enable tests" OFF)
+option(ENABLE_TRANSCRIBE_CPP "Enable experimental local transcribe.cpp sidecar ASR" OFF)
 option(ENABLE_DOWNLOAD_TESTS "Build isolated Qt/curl model download tests" OFF)
 option(ENABLE_RESPONSE_TESTS "Build Responses API parser contract tests" OFF)
 option(ENABLE_WEBVTT "Enable WebVTT embedding" ON)
@@ -216,6 +217,11 @@ target_sources(
           src/ui/filter-replace-dialog.cpp
           src/ui/model-library-dialog.cpp
           src/ui/language-library-dialog.cpp)
+
+if(ENABLE_TRANSCRIBE_CPP)
+  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE ENABLE_TRANSCRIBE_CPP)
+  target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/asr/transcribe-client.cpp)
+endif()
 
 add_subdirectory(src/translation/cloud-translation)
 

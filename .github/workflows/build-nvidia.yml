@@ -3,7 +3,7 @@ name: LocalVocal Windows NVIDIA - tested translation fixes
 on:
   workflow_dispatch:
   push:
-    branches: [build/nvidia-translation-20261023, feat/rtx4070-sermon-captions, feat/openai-responses-contextual-sermons, diagnostics/cuda-backend-loader-20261111, feat/openai-sermon-card-storage-model-20261115, feat/offline-model-library-20261119, feat/adaptive-captions-gemini-20261129]
+    branches: [build/nvidia-translation-20261023, feat/rtx4070-sermon-captions, feat/openai-responses-contextual-sermons, diagnostics/cuda-backend-loader-20261111, feat/openai-sermon-card-storage-model-20261115, feat/offline-model-library-20261119, feat/adaptive-captions-gemini-20261129, exp/transcribe-cpp-asr-20261206]
     paths:
       - '.github/workflows/build-nvidia.yml'
       - '.github/scripts/**'
@@ -11,6 +11,7 @@ on:
       - 'tests/regression/**'
       - 'tests/download-qt/**'
       - 'tests/responses/**'
+      - 'tools/transcribe_cpp/**'
       - 'cmake/**'
       - 'CMakeLists.txt'
       - 'CMakePresets.json'
@@ -53,6 +54,12 @@ jobs:
           ctest --test-dir build-regression -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'Regression tests failed' }
 
+      - name: Test transcribe.cpp local protocol without model weights
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m unittest discover -s tools/transcribe_cpp -p test_service.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'transcribe.cpp protocol tests failed' }
+
       - name: Initialize Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
         with:
@@ -85,7 +92,7 @@ jobs:
       - name: Build Windows x64 NVIDIA
         run: |
           $env:ACCELERATION = 'nvidia'
-          ./.github/scripts/Build-Windows.ps1 -Target x64 -Configuration RelWithDebInfo -ExtraCmakeArgs @("-DCUSTOM_ONNXRUNTIME_URL=$env:ORT_ZIP_URL", "-DCUSTOM_ONNXRUNTIME_HASH=SHA256=$env:ORT_ZIP_SHA256")
+          ./.github/scripts/Build-Windows.ps1 -Target x64 -Configuration RelWithDebInfo -ExtraCmakeArgs @("-DCUSTOM_ONNXRUNTIME_URL=$env:ORT_ZIP_URL", "-DCUSTOM_ONNXRUNTIME_HASH=SHA256=$env:ORT_ZIP_SHA256", "-DENABLE_TRANSCRIBE_CPP=ON")
 
       - name: Verify Responses API typed output and usage contract
         run: |
@@ -122,6 +129,7 @@ jobs:
           if ($cache -notmatch '(?m)^ACCELERATION:STRING=nvidia\s*$') { throw 'Not an NVIDIA configure' }
           $project = Get-Content -Raw build_x64/obs-localvocal.vcxproj
           if (-not $project.Contains('POLYGLOT_WITH_CUDA')) { throw 'CT2 CUDA macro missing' }
+          if (-not $project.Contains('ENABLE_TRANSCRIBE_CPP')) { throw 'Experimental ASR macro missing' }
           $names = @(Get-ChildItem release/RelWithDebInfo -Recurse -Filter '*.dll' | ForEach-Object Name)
           foreach ($required in @('obs-localvocal.dll', 'ctranslate2.dll', 'ggml-cuda.dll')) {
             if ($names -notcontains $required) { throw "Required library missing: $required" }

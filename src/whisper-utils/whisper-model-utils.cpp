@@ -8,6 +8,10 @@
 
 #include "whisper-utils.h"
 #include "whisper-processing.h"
+#ifdef ENABLE_TRANSCRIBE_CPP
+#include "asr/transcribe-client.h"
+#include "vad-processing.h"
+#endif
 #include "plugin-support.h"
 #include "model-utils/model-downloader.h"
 #include "model-utils/model-find-utils.h"
@@ -24,6 +28,71 @@ void update_whisper_model(struct transcription_filter_data *gf, bool force_whisp
 		obs_log(LOG_ERROR, "obs_data_t settings is null");
 		return;
 	}
+
+	#ifdef ENABLE_TRANSCRIBE_CPP
+	const std::string backend = obs_data_get_string(s, "asr_backend");
+	if (backend == "transcribe_cpp") {
+		const auto config = localvocal::asr::read_transcribe_settings(s);
+		const bool unsupported = obs_data_get_bool(s, "whisper_translate") ||
+			(obs_data_get_bool(s, "translate") &&
+			 std::string(obs_data_get_string(s, "translate_model")) == "whisper-based-translation");
+		const float vad_threshold = static_cast<float>(obs_data_get_double(s, "vad_threshold"));
+		obs_data_release(s);
+		if (config.valid() && !unsupported && gf->transcribe_running.load() &&
+		    gf->transcribe_config == config)
+			return;
+		gf->model_callbacks->cancel(0);
+		shutdown_whisper_thread(gf);
+		gf->whisper_model_file_currently_loaded.clear();
+		if (!config.valid() || unsupported) {
+			obs_log(LOG_ERROR, "transcribe.cpp ASR settings invalid; use Korean/English, local token file, model ID, valid port, and disable Whisper-native translation");
+			return;
+		}
+		char *vad_path = obs_module_file("models/silero-vad/silero_vad.onnx");
+		if (!vad_path) {
+			obs_log(LOG_ERROR, "transcribe.cpp ASR: cannot find Silero VAD");
+			return;
+		}
+		try {
+			const std::string path(vad_path);
+			bfree(vad_path);
+			vad_path = nullptr;
+			initialize_vad(gf, path.c_str());
+			gf->vad->set_threshold(vad_threshold);
+			{
+				std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex);
+				discard_audio_input_locked(gf);
+			}
+			gf->transcribe_config = config;
+			gf->transcribe_muted = false;
+			gf->transcribe_retry_after = {};
+			gf->transcribe_request_id = 0;
+			gf->transcribe_running = true;
+			gf->whisper_thread = std::thread(whisper_loop, gf);
+			obs_log(LOG_INFO, "transcribe.cpp ASR enabled: VAD-segmented, model_id=%s language=%s port=%d",
+				config.model.c_str(), config.language.c_str(), config.port);
+		} catch (...) {
+			if (vad_path)
+				bfree(vad_path);
+			gf->transcribe_running = false;
+			obs_log(LOG_ERROR, "Cannot start transcribe.cpp ASR worker");
+		}
+		return;
+	}
+	if (!backend.empty() && backend != "whisper") {
+		obs_data_release(s);
+		gf->model_callbacks->cancel(0);
+		shutdown_whisper_thread(gf);
+		obs_log(LOG_ERROR, "Unsupported ASR backend; no automatic fallback");
+		return;
+	}
+	if (gf->transcribe_running.load()) {
+		shutdown_whisper_thread(gf);
+		gf->whisper_model_file_currently_loaded.clear();
+		std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex);
+		discard_audio_input_locked(gf);
+	}
+	#endif
 
 	// Get settings from context
 	std::string new_model_path = obs_data_get_string(s, "whisper_model_path") != nullptr

@@ -9,6 +9,12 @@
 void shutdown_whisper_thread(struct transcription_filter_data *gf, bool clear_model_path)
 {
 	obs_log(gf->log_level, "shutdown_whisper_thread");
+#ifdef ENABLE_TRANSCRIBE_CPP
+	if (gf->transcribe_running.exchange(false)) {
+		++gf->caption_generation;
+		gf->wshiper_thread_cv.notify_all();
+	}
+#endif
 	if (gf->whisper_context != nullptr) {
 		// acquire the mutex before freeing the context
 		std::lock_guard<std::mutex> lock(gf->whisper_ctx_mutex);
