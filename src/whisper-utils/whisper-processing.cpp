@@ -378,6 +378,7 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 	// output inference result to a text source
 	inference_result.audit_asr_inference_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::steady_clock::now() - audit_inference_start).count();
+	inference_result.audit_asr_source_span_ms = static_cast<int64_t>(*source_span);
 	inference_result.audit_asr_audio_ms = static_cast<int64_t>(
 		localvocal::frames_to_ns(pcm32f_size, WHISPER_SAMPLE_RATE) / localvocal::ns_per_ms);
 	obs_log(LOG_INFO, "ASR stage: inference=%lld ms audio=%lld ms source_span=%llu ms final=%d",
@@ -485,12 +486,24 @@ void whisper_loop(void *data)
 			obs_log(LOG_WARNING,
 				"ASR audio backlog exceeded 10 seconds; old audio dropped (%llu overload events)",
 				static_cast<unsigned long long>(overflows));
+			{
+				std::lock_guard<std::mutex> lock(gf->cloud_mutex);
+				localvocal::emit_caption_runtime_audit(gf->cloud_audit, "audio_backlog_drop",
+					gf->audit_filter_instance, gf->caption_generation.load(),
+					overflows - gf->reported_audio_overflows);
+			}
 			gf->reported_audio_overflows = overflows;
 		}
 		const auto discontinuities = gf->audio_discontinuities.load();
 		if (discontinuities != reported_discontinuities) {
 			obs_log(LOG_WARNING, "ASR source timestamp discontinuities=%llu; audio continuity reset",
 				static_cast<unsigned long long>(discontinuities));
+			{
+				std::lock_guard<std::mutex> lock(gf->cloud_mutex);
+				localvocal::emit_caption_runtime_audit(gf->cloud_audit, "audio_timestamp_discontinuity",
+					gf->audit_filter_instance, gf->caption_generation.load(),
+					discontinuities - reported_discontinuities);
+			}
 			reported_discontinuities = discontinuities;
 		}
 		drain_cloud_captions(gf);

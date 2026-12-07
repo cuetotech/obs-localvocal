@@ -49,6 +49,50 @@ Pipeline::Request request(int id, Screen &screen, std::string text)
 	};
 	return r;
 }
+struct RecordingAudit final : localvocal::CaptionAuditSink {
+	std::mutex mutex;
+	std::vector<localvocal::CaptionAuditEvent> events;
+	std::atomic<uint64_t> lost{0};
+	void enqueue(localvocal::CaptionAuditEvent event) noexcept override
+	{
+		try {
+			std::lock_guard<std::mutex> lock(mutex);
+			events.push_back(std::move(event));
+		} catch (...) { note_drop(); }
+	}
+	void note_drop() noexcept override { ++lost; }
+	bool has(const std::string &kind, uint64_t sequence)
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		for (const auto &event : events)
+			if (event.kind && kind == event.kind && event.sequence == sequence)
+				return true;
+		return false;
+	}
+	bool group(const std::vector<uint64_t> &members)
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		for (const auto &event : events)
+			if (event.kind && std::string(event.kind) == "page_source_updated" &&
+			    event.members == members && event.planned_dwell_ms >= 0)
+				return true;
+		return false;
+	}
+};
+void add_audit(Pipeline::Request &r, const std::shared_ptr<RecordingAudit> &sink,
+	       const std::string &provider)
+{
+	auto source = std::make_shared<localvocal::CaptionAuditSource>();
+	source->filter_instance = 7;
+	source->provider = provider;
+	r.audit = {sink, std::move(source), std::make_shared<localvocal::CaptionAuditUsage>()};
+	r.publish_ack = std::make_shared<std::atomic<bool>>(false);
+	auto publish = std::move(r.publish);
+	r.publish = [publish = std::move(publish), ack = r.publish_ack](const std::string &text) {
+		publish(text);
+		ack->store(true);
+	};
+}
 std::string without_space(std::string text)
 {
 	text.erase(std::remove_if(text.begin(), text.end(),
@@ -128,7 +172,9 @@ int main()
 			opts.min_dwell = 400ms;
 			opts.max_dwell = 800ms;
 			p.configure(opts);
+			auto sink = std::make_shared<RecordingAudit>();
 			auto first = request(1, screen, "first");
+			add_audit(first, sink, "openai");
 			first.grouping_key = "same";
 			check(p.submit(std::move(first)), "submit visible caption");
 			eventually([&] { return screen.count() == 1; });
@@ -136,6 +182,10 @@ int main()
 			auto third = request(3, screen, "B");
 			auto fourth = request(4, screen, "C");
 			auto fifth = request(5, screen, "D");
+			add_audit(second, sink, "openai");
+			add_audit(third, sink, "openai");
+			add_audit(fourth, sink, "openai");
+			add_audit(fifth, sink, "openai");
 			second.grouping_key = third.grouping_key = fourth.grouping_key = fifth.grouping_key = "same";
 			check(p.submit(std::move(second)) && p.submit(std::move(third)) &&
 			      p.submit(std::move(fourth)) && p.submit(std::move(fifth)), "queue four finals");
@@ -147,6 +197,10 @@ int main()
 			}
 			check(p.stats().grouped == 2 && p.take_completed().size() == 5,
 			      "grouping count and separate per-request archive");
+			eventually([&] { return sink->group({2, 3, 4}); });
+			check(sink->has("translation_started", 2) && sink->has("translation_completed", 3) &&
+			      sink->has("translation_completed", 4), "each grouped segment retains its own translation lifecycle");
+			check(sink->lost == 0, "audit capture without loss");
 		}
 		check(!localvocal::backend_requires_reload(0, 0, false, false),
 		      "unchanged backend");
@@ -287,6 +341,31 @@ int main()
 			p.submit(request(3, screen, "fresh"));
 			eventually([&] { return screen.count() == 1; });
 			check(screen.shown[0].first == "fresh", "progress after expired head");
+		}
+		{
+			Screen screen;
+			Pipeline p;
+			localvocal::CaptionOptions options;
+			options.readable = true;
+			options.min_dwell = 1500ms;
+			options.max_dwell = 1500ms;
+			p.configure(options);
+			auto sink = std::make_shared<RecordingAudit>();
+			auto a = request(1, screen, "visible");
+			add_audit(a, sink, "compatible");
+			check(p.submit(std::move(a)), "submit audited compatible caption");
+			eventually([&] { return sink->has("page_source_updated", 1); });
+			p.reset();
+			eventually([&] { return sink->has("page_dwell_cancelled", 1); });
+			check(!sink->has("translation_failed", 1) && p.stats().expired == 0,
+			      "intentional cancellation is neither translation failure nor expiry");
+			auto failed = request(2, screen, "failure");
+			add_audit(failed, sink, "google");
+			failed.translate = [](auto, long) { return std::string{}; };
+			check(p.submit(std::move(failed)), "submit audited failed translation");
+			eventually([&] { return sink->has("translation_failed", 2); });
+			check(!sink->has("page_source_updated", 2), "failed translation never publishes");
+			check(sink->lost == 0, "provider-neutral lifecycle audit");
 		}
 		std::cout << checks << " caption/backend/cache/worker checks passed\n";
 		return 0;

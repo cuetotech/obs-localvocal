@@ -33,6 +33,8 @@ inline nlohmann::json caption_audit_json(const CaptionAuditEvent &e)
 		j["source_language"] = s.source_language;
 		j["target_language"] = s.target_language;
 		j["destination"] = s.destination;
+		if (!s.filter_name.empty())
+			j["filter_name"] = s.filter_name;
 		j["whisper_text"] = s.whisper_text;
 		j["source_text"] = s.source_text;
 		j["source_truncated"] = s.truncated;
@@ -40,6 +42,8 @@ inline nlohmann::json caption_audit_json(const CaptionAuditEvent &e)
 			j["asr_inference_ms"] = s.asr_inference_ms;
 		if (s.asr_audio_ms >= 0)
 			j["asr_audio_ms"] = s.asr_audio_ms;
+		if (s.asr_source_span_ms >= 0)
+			j["asr_source_span_ms"] = s.asr_source_span_ms;
 		j["presentation"] = {{"readable", s.readable}, {"adaptive_grouping", s.grouping},
 			{"line_chars", s.line_chars}, {"cps", s.cps}, {"min_dwell_ms", s.min_dwell_ms},
 			{"max_dwell_ms", s.max_dwell_ms}, {"max_age_ms", s.max_age_ms}};
@@ -56,8 +60,14 @@ inline nlohmann::json caption_audit_json(const CaptionAuditEvent &e)
 		j["translation_ms"] = e.translation_ms;
 		j["cached"] = e.cached;
 	}
-	if (e.page_index >= 0)
+	if (e.runtime_count)
+		j["runtime_count"] = *e.runtime_count;
+	if (e.page_index >= 0) {
 		j["page_index"] = e.page_index;
+		j["presentation_id"] = std::to_string(e.filter_instance) + ":" +
+			std::to_string(e.generation) + ":" + std::to_string(e.sequence) +
+			":" + std::to_string(e.page_index);
+	}
 	if (e.page_count >= 0)
 		j["page_count"] = e.page_count;
 	if (e.planned_dwell_ms >= 0)
@@ -114,9 +124,10 @@ public:
 	static constexpr size_t kQueueCapacity = 512;
 	static constexpr uint64_t kFileLimit = 64ULL * 1024 * 1024;
 
-	CaptionAuditWriter(std::filesystem::path directory, unsigned days, Notice notice = {})
+	CaptionAuditWriter(std::filesystem::path directory, unsigned days, Notice notice = {},
+			   std::string revision = "unknown")
 		: directory_(std::move(directory)), days_(std::clamp(days, 1u, 90u)),
-		  notice_(std::move(notice)), worker_([this] { run(); })
+		  notice_(std::move(notice)), revision_(std::move(revision)), worker_([this] { run(); })
 	{}
 	~CaptionAuditWriter() override { stop(); }
 	CaptionAuditWriter(const CaptionAuditWriter &) = delete;
@@ -206,7 +217,8 @@ private:
 				return true;
 			};
 			write({{"schema", 1}, {"event", "session_start"}, {"unix_ms", audit_unix_ms()},
-			       {"retention_days", days_}, {"file_limit_bytes", kFileLimit}});
+			       {"retention_days", days_}, {"file_limit_bytes", kFileLimit},
+			       {"build_revision", revision_}});
 			notice("LocalVocal translation audit started (local JSONL)");
 			uint64_t reported = 0;
 			bool full = false;
@@ -265,6 +277,7 @@ private:
 	std::filesystem::path directory_;
 	const unsigned days_;
 	Notice notice_;
+	const std::string revision_;
 	std::mutex mutex_;
 	std::condition_variable cv_;
 	std::deque<CaptionAuditEvent> queue_;

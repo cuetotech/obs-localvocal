@@ -42,6 +42,34 @@ include(helpers)
 
 add_library(${CMAKE_PROJECT_NAME} MODULE)
 
+# Identify the revision compiled into the DLL, not just the outer artifact.
+# Unknown/dirty builds must not masquerade as a clean CI revision.
+set(LOCALVOCAL_BUILD_REVISION "unknown")
+find_package(Git QUIET)
+if(Git_FOUND)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE _localvocal_git_head OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE _localvocal_git_status ERROR_QUIET)
+  string(LENGTH "${_localvocal_git_head}" _localvocal_git_length)
+  if(_localvocal_git_status EQUAL 0 AND _localvocal_git_length EQUAL 40 AND
+     _localvocal_git_head MATCHES "^[0-9a-fA-F]+$")
+    execute_process(COMMAND "${GIT_EXECUTABLE}" diff --quiet HEAD --
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+      RESULT_VARIABLE _localvocal_dirty ERROR_QUIET)
+    if(_localvocal_dirty EQUAL 0)
+      set(LOCALVOCAL_BUILD_REVISION "${_localvocal_git_head}")
+    elseif(_localvocal_dirty EQUAL 1)
+      set(LOCALVOCAL_BUILD_REVISION "${_localvocal_git_head}-dirty")
+    endif()
+  endif()
+endif()
+if(DEFINED ENV{GITHUB_SHA} AND NOT LOCALVOCAL_BUILD_REVISION STREQUAL "$ENV{GITHUB_SHA}")
+  message(FATAL_ERROR "LocalVocal CI source revision is not the exact clean checkout")
+endif()
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+  LOCALVOCAL_BUILD_REVISION="${LOCALVOCAL_BUILD_REVISION}")
+
 find_package(libobs REQUIRED)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 

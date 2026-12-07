@@ -204,6 +204,8 @@ private:
 				++stats_.expired;
 				continue;
 			}
+			emit_caption_audit(work.request.audit, "translation_started", work.sequence,
+					   work.generation, work.submitted, {}, false, nullptr, age.count());
 			auto cancel = cancel_;
 			std::string result;
 			bool was_cached = false;
@@ -368,7 +370,8 @@ private:
 				});
 				const auto actual = std::chrono::duration_cast<std::chrono::milliseconds>(
 					Clock::now() - published).count();
-				emit_caption_audit(ready.audit, "page_dwell_ended", first_sequence,
+				const bool interrupted = stopping_ || ready.generation != generation_;
+				emit_caption_audit(ready.audit, interrupted ? "page_dwell_cancelled" : "page_dwell_ended", first_sequence,
 						   ready.generation, ready.submitted, {}, false, &ready.audit_members,
 						   -1, -1, false, false, page_index, page_count, dwell.count(), actual);
 				++page_index;

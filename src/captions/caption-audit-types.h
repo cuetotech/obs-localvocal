@@ -33,9 +33,9 @@ inline std::string audit_bounded_text(std::string_view text, size_t limit, bool 
 
 struct CaptionAuditSource {
 	uint64_t filter_instance = 0;
-	std::string provider, model, profile, source_language, target_language, destination;
+	std::string provider, model, profile, source_language, target_language, destination, filter_name;
 	std::string whisper_text, source_text;
-	int64_t asr_inference_ms = -1, asr_audio_ms = -1;
+	int64_t asr_inference_ms = -1, asr_audio_ms = -1, asr_source_span_ms = -1;
 	bool truncated = false;
 	bool readable = false, grouping = false;
 	uint64_t line_chars = 0, cps = 0;
@@ -45,6 +45,7 @@ struct CaptionAuditSource {
 struct CaptionAuditEvent {
 	const char *kind = nullptr; // Static event name.
 	uint64_t filter_instance = 0, sequence = 0, generation = 0;
+	std::optional<uint64_t> runtime_count; // Non-content operational events only.
 	int64_t unix_ms = 0, monotonic_ms = 0, age_ms = -1;
 	int64_t queue_ms = -1, translation_ms = -1;
 	int64_t page_index = -1, page_count = -1, planned_dwell_ms = -1, elapsed_dwell_ms = -1;
@@ -120,6 +121,27 @@ inline void emit_caption_audit(const CaptionAuditTrace &trace, const char *kind,
 		trace.sink->enqueue(std::move(e));
 	} catch (...) {
 		trace.sink->note_drop();
+	}
+}
+// Operational events remain provider-neutral and never include recognized text,
+// credentials, model prompts or request bodies. A sequence of zero is not a caption.
+inline void emit_caption_runtime_audit(const std::shared_ptr<CaptionAuditSink> &sink,
+				       const char *kind, uint64_t filter_instance,
+				       uint64_t generation, uint64_t count) noexcept
+{
+	if (!sink)
+		return;
+	try {
+		CaptionAuditEvent e;
+		e.kind = kind;
+		e.filter_instance = filter_instance;
+		e.generation = generation;
+		e.unix_ms = audit_unix_ms();
+		e.monotonic_ms = audit_monotonic_ms();
+		e.runtime_count = count;
+		sink->enqueue(std::move(e));
+	} catch (...) {
+		sink->note_drop();
 	}
 }
 } // namespace localvocal

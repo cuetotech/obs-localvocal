@@ -152,6 +152,11 @@ void send_sentence_to_cloud_translation_async(const std::string &sentence,
 		try {
 			auto source = std::make_shared<localvocal::CaptionAuditSource>();
 			source->filter_instance = gf->audit_filter_instance;
+			if (gf->context) {
+				const char *name = obs_source_get_name(gf->context);
+				if (name)
+					source->filter_name = localvocal::audit_bounded_text(name, 256, source->truncated);
+			}
 			source->provider = localvocal::audit_bounded_text(config.provider, 64, source->truncated);
 			if (config.provider == "openai" || config.provider == "compatible" || config.provider == "claude")
 				source->model = localvocal::audit_bounded_text(config.model, 200, source->truncated);
@@ -166,6 +171,7 @@ void send_sentence_to_cloud_translation_async(const std::string &sentence,
 				localvocal::kAuditTextBytes, source->truncated);
 			source->asr_inference_ms = result.audit_asr_inference_ms;
 			source->asr_audio_ms = result.audit_asr_audio_ms;
+			source->asr_source_span_ms = result.audit_asr_source_span_ms;
 			const auto &o = gf->cloud_caption_options;
 			source->readable = o.readable;
 			source->grouping = o.adaptive_grouping;
@@ -465,6 +471,8 @@ void drain_cloud_captions(transcription_filter_data *gf)
 	std::lock_guard<std::mutex> lock(gf->cloud_mutex);
 	if (gf->pause_context_window.expired(localvocal::PauseContextWindow::Clock::now())) {
 		gf->pause_context_window.invalidate();
+		localvocal::emit_caption_runtime_audit(gf->cloud_audit, "pause_context_expired",
+			gf->audit_filter_instance, gf->caption_generation.load(), gf->openai_speech_context.size());
 		gf->openai_speech_context.clear();
 		gf->openai_context_source_language.clear();
 		obs_log(LOG_INFO, "Translation pause context expired for filter %llu",
@@ -493,7 +501,8 @@ void drain_cloud_captions(transcription_filter_data *gf)
 			static_cast<unsigned long long>(stats.archive_overflow), stats.pending,
 			stats.ready);
 	if (stats.grouped != prior.grouped)
-		obs_log(LOG_INFO, "Cloud caption grouping: additional_segments=%llu",
+		obs_log(LOG_INFO, "Cloud caption grouping: filter=%llu additional_segments=%llu",
+			static_cast<unsigned long long>(gf->audit_filter_instance),
 			static_cast<unsigned long long>(stats.grouped));
 	gf->cloud_reported_stats = stats;
 }

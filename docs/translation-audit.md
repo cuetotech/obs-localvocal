@@ -64,3 +64,22 @@ Queued PCM is discarded at pause boundaries, but the Whisper model and
 microphone remain unchanged. Recognition can continue during the pause.
 The 120-second policy requires operator acceptance; it is not a proven fix for
 an individual semantic error.
+
+### Runtime diagnostics and provenance
+
+The startup log reports the compiled source revision; the audit session header
+includes build_revision. A dirty local tree is explicitly marked; a CI build
+requires an exact clean checkout. Filter configuration diagnostics identify
+readable mode, grouping enablement and the effective layout/dwell/age values.
+Grouping diagnostics report the filter instance and accumulated merges.
+Audit submission includes the bounded filter display name and independent
+sample-derived and source-span durations. translation_started records worker
+start; presentation_id identifies the page by filter/generation/first sequence/
+page index. Members identify every grouped translation. page_dwell_cancelled
+is distinct from a normal dwell end. Runtime audio_backlog_drop and
+audio_timestamp_discontinuity events record event deltas, not transcript text;
+translation_paused/resumed and pause_context_expired record context counts.
+Runtime events have sequence zero and their generation is the ASR/caption reset
+counter, not the cloud pipeline generation. Existing 512-event queue, 64 MiB
+cap and opt-in retention remain unchanged. Source-update acknowledgement is
+not evidence of visible pixels or a congregation-level dwell measurement.

@@ -73,6 +73,11 @@ std::vector<std::string> collect_outputs_locked(bool transition, bool paused = f
 			std::lock_guard<std::mutex> audio_lock(gf->whisper_buf_mutex);
 			discard_audio_input_locked(gf, false, false);
 		}
+		localvocal::emit_caption_runtime_audit(gf->cloud_audit,
+			paused ? "translation_paused" : "translation_resumed",
+			gf->audit_filter_instance, gf->caption_generation.load(),
+			(std::min)(gf->openai_speech_context.size(),
+				   static_cast<size_t>((std::max)(0, gf->openai_context_sentences))));
 		obs_log(LOG_INFO, "Translation %s: filter=%llu retained_context=%zu (limit 120 seconds)",
 			paused ? "pause" : "resume",
 			static_cast<unsigned long long>(gf->audit_filter_instance),

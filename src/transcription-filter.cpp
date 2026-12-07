@@ -689,6 +689,15 @@ void transcription_filter_update(void *data, obs_data_t *s)
 		gf->cloud_caption_options.max_age = std::chrono::milliseconds(
 			std::clamp<long long>(obs_data_get_int(s, "english_max_age"), 6000, 30000));
 		gf->cloud_pipeline.configure(gf->cloud_caption_options);
+		obs_log(LOG_INFO, "Cloud caption configuration: filter=%llu readable=%d adaptive_grouping=%d line_chars=%zu cps=%zu min_dwell_ms=%lld max_dwell_ms=%lld max_age_ms=%lld",
+			static_cast<unsigned long long>(gf->audit_filter_instance),
+			static_cast<int>(gf->cloud_caption_options.readable),
+			static_cast<int>(gf->cloud_caption_options.adaptive_grouping),
+			static_cast<size_t>(gf->cloud_caption_options.line_chars),
+			static_cast<size_t>(gf->cloud_caption_options.chars_per_second),
+			static_cast<long long>(gf->cloud_caption_options.min_dwell.count()),
+			static_cast<long long>(gf->cloud_caption_options.max_dwell.count()),
+			static_cast<long long>(gf->cloud_caption_options.max_age.count()));
 		gf->translate_cloud = obs_data_get_bool(s, "translate_cloud");
 		gf->cloud_audio_epoch_enabled.store(gf->translate_cloud);
 		// Also handle Cloud Translation being enabled after filter creation.

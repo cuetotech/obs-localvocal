@@ -29,7 +29,8 @@ std::shared_ptr<CaptionAuditSink> acquire_caption_audit(unsigned retention_days)
 			}
 			std::unique_ptr<char, decltype(&bfree)> owned(path, bfree);
 			session = std::make_shared<CaptionAuditWriter>(std::filesystem::u8path(path),
-				retention_days, [](const char *notice) { obs_log(LOG_INFO, "%s", notice); });
+				retention_days, [](const char *notice) { obs_log(LOG_INFO, "%s", notice); },
+				LOCALVOCAL_BUILD_REVISION);
 			obs_log(LOG_INFO, "LocalVocal translation audit directory: %s", path);
 		} else if (session->retention_days() != retention_days) {
 			obs_log(LOG_INFO, "LocalVocal audit retention already set to %u days for this session; restart to change",
