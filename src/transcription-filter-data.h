@@ -23,6 +23,7 @@
 #include "translation/translation-includes.h"
 #include "whisper-utils/silero-vad-onnx.h"
 #include "whisper-utils/whisper-processing.h"
+#include "whisper-utils/audio-timing.h"
 #include "whisper-utils/token-buffer-thread.h"
 #include "translation/cloud-translation/translation-cloud.h"
 #include "translation/cloud-translation/sermon-context.h"
@@ -139,6 +140,10 @@ struct transcription_filter_data {
 	struct deque info_buffer = {};
 	struct deque input_buffers[MAX_PREPROC_CHANNELS] = {};
 	std::atomic<bool> clear_buffers{false};
+	localvocal::AudioPacketClock audio_packet_clock; // whisper_buf_mutex
+	localvocal::ResampledSampleClock resampled_clock; // ASR thread only
+	uint64_t asr_batch_generation = 0; // captured with PCM under whisper_buf_mutex
+	std::atomic<uint64_t> audio_discontinuities{0};
 	std::atomic<uint64_t> caption_generation{0};
 	struct deque whisper_buffer = {};
 
@@ -296,6 +301,21 @@ struct transcription_filter_data {
 		whisper_model_file_currently_loaded = "";
 	}
 };
+
+// The caller owns whisper_buf_mutex. Retain the epoch unless starting a new
+// recording/settings time origin. The ASR thread resets the resampler and VAD.
+inline void discard_audio_input_locked(transcription_filter_data *gf, bool new_origin = false)
+{
+	for (size_t c = 0; c < gf->channels; ++c)
+		deque_pop_front(&gf->input_buffers[c], nullptr, gf->input_buffers[c].size);
+	deque_pop_front(&gf->info_buffer, nullptr, gf->info_buffer.size);
+	if (new_origin)
+		gf->audio_packet_clock.reset(localvocal::steady_now_ns());
+	else
+		gf->audio_packet_clock.break_continuity();
+	++gf->caption_generation;
+	gf->clear_buffers = true;
+}
 
 // Audio packet info
 struct transcription_filter_audio_info {

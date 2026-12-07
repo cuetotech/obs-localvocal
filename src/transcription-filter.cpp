@@ -226,6 +226,19 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 
 	{
 		std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex); // scoped lock
+		if (!audio->frames || !gf->sample_rate || audio->frames > gf->frames)
+			return audio;
+		const auto packet = gf->audio_packet_clock.observe(audio->timestamp,
+			localvocal::steady_now_ns(), audio->frames, gf->sample_rate);
+		if (packet.discontinuity) {
+			// No speech segment may combine samples across a source timestamp jump.
+			for (size_t c = 0; c < gf->channels; ++c)
+				deque_pop_front(&gf->input_buffers[c], nullptr, gf->input_buffers[c].size);
+			deque_pop_front(&gf->info_buffer, nullptr, gf->info_buffer.size);
+			++gf->audio_discontinuities;
+			++gf->caption_generation;
+			gf->clear_buffers = true;
+		}
 		// push back current audio data to input deque
 		for (size_t c = 0; c < gf->channels; c++) {
 			deque_push_back(&gf->input_buffers[c], audio->data[c],
@@ -235,7 +248,7 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 		struct transcription_filter_audio_info info = {0};
 		info.frames = audio->frames; // number of frames in this packet
 		// calculate timestamp offset from the start of the stream
-		info.timestamp_offset_ns = now_ns() - gf->start_timestamp_ms * 1000000;
+		info.timestamp_offset_ns = packet.span.start;
 		deque_push_back(&gf->info_buffer, &info, sizeof(info));
 		// Keep the live audio path bounded; trim complete packets and their paired metadata.
 		// Never wait for Google or caption dwell in this callback. Report gaps on the ASR thread.
@@ -254,6 +267,7 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 			}
 			if (dropped) {
 				++gf->audio_overflow_events;
+				++gf->caption_generation;
 				gf->clear_buffers = true;
 			}
 		}
@@ -414,8 +428,12 @@ void transcription_filter_update(void *data, obs_data_t *s)
 	gf->truncate_output_file = obs_data_get_bool(s, "truncate_output_file");
 	gf->save_only_while_recording = obs_data_get_bool(s, "only_while_recording");
 	gf->rename_file_to_match_recording = obs_data_get_bool(s, "rename_file_to_match_recording");
-	// Get the current timestamp using the system clock
-	gf->start_timestamp_ms = now_ms();
+	// Reset the source-relative timestamp origin and matching queued PCM together.
+	{
+		std::lock_guard<std::mutex> audio_lock(gf->whisper_buf_mutex);
+		gf->start_timestamp_ms = now_ms();
+		discard_audio_input_locked(gf, true);
+	}
 	gf->sentence_number = 1;
 	gf->process_while_muted = obs_data_get_bool(s, "process_while_muted");
 	gf->min_sub_duration = (int)obs_data_get_int(s, "min_sub_duration");

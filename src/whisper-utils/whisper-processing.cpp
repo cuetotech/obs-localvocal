@@ -155,7 +155,7 @@ struct DetectionResultWithText run_whisper_inference(struct transcription_filter
 	}
 
 	// if the time difference between t0 and t1 is less than 50 ms - skip
-	if (t1 - t0 < 50) {
+	if (t1 < t0 || t1 - t0 < 50) {
 		obs_log(gf->log_level,
 			"Time difference between t0 and t1 is less than 50 ms, skipping");
 		return {DETECTION_RESULT_UNKNOWN, "", t0, t1, {}, ""};
@@ -347,6 +347,16 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 	// get the data from the entire whisper buffer
 	// add 50ms of silence to the beginning and end of the buffer
 	const size_t pcm32f_size = gf->whisper_buffer.size / sizeof(float);
+	const auto generation = gf->asr_batch_generation;
+	if (gf->clear_buffers.load() || generation != gf->caption_generation.load() || !pcm32f_size)
+		return;
+	const auto source_span = localvocal::ordered_duration(start_offset_ms, end_offset_ms);
+	if (!source_span || *source_span == 0) {
+		obs_log(LOG_WARNING, "ASR rejected inconsistent nonempty PCM timestamp range");
+		std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex);
+		discard_audio_input_locked(gf);
+		return;
+	}
 	const size_t pcm32f_size_with_silence = pcm32f_size + 2 * WHISPER_SAMPLE_RATE / 100;
 	// allocate a new buffer and copy the data to it
 	float *pcm32f_data = (float *)bzalloc(pcm32f_size_with_silence * sizeof(float));
@@ -359,7 +369,6 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 				pcm32f_size * sizeof(float));
 	}
 
-	const auto generation = gf->caption_generation.load();
 	auto inference_start_ts = now_ms();
 	const auto audit_inference_start = std::chrono::steady_clock::now();
 
@@ -367,19 +376,18 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 		run_whisper_inference(gf, pcm32f_data, pcm32f_size_with_silence, start_offset_ms,
 				      end_offset_ms, vad_state);
 	// output inference result to a text source
-	const auto inference_end_ts = now_ms();
-	obs_log(LOG_INFO, "ASR stage: inference=%llu ms audio=%llu ms final=%d",
-		static_cast<unsigned long long>(inference_end_ts - inference_start_ts),
-		static_cast<unsigned long long>(end_offset_ms - start_offset_ms),
-		vad_state != VAD_STATE_PARTIAL);
 	inference_result.audit_asr_inference_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::steady_clock::now() - audit_inference_start).count();
-	// Sample-derived duration avoids invalid/underflowed stream timestamp offsets.
 	inference_result.audit_asr_audio_ms = static_cast<int64_t>(
-		pcm32f_size * 1000ULL / WHISPER_SAMPLE_RATE);
+		localvocal::frames_to_ns(pcm32f_size, WHISPER_SAMPLE_RATE) / localvocal::ns_per_ms);
+	obs_log(LOG_INFO, "ASR stage: inference=%lld ms audio=%lld ms source_span=%llu ms final=%d",
+		static_cast<long long>(inference_result.audit_asr_inference_ms),
+		static_cast<long long>(inference_result.audit_asr_audio_ms),
+		static_cast<unsigned long long>(*source_span), vad_state != VAD_STATE_PARTIAL);
 	set_text_callback(inference_start_ts, gf, inference_result, generation);
 
-	if (gf->enable_audio_chunks_callback && vad_state != VAD_STATE_PARTIAL) {
+	if (gf->enable_audio_chunks_callback && vad_state != VAD_STATE_PARTIAL &&
+	    generation == gf->caption_generation.load()) {
 		audio_chunk_callback(gf, pcm32f_data, pcm32f_size_with_silence, vad_state,
 				     inference_result);
 	}
@@ -401,6 +409,7 @@ void whisper_loop(void *data)
 	obs_log(gf->log_level, "Starting whisper thread");
 
 	vad_state current_vad_state = {false, 0, 0, 0};
+	uint64_t reported_discontinuities = 0;
 
 	const char *whisper_loop_name = "Whisper loop";
 	profile_register_root(whisper_loop_name, 50 * 1000 * 1000);
@@ -421,7 +430,12 @@ void whisper_loop(void *data)
 		if (gf->clear_buffers.exchange(false)) {
 			deque_pop_front(&gf->resampled_buffer, nullptr, gf->resampled_buffer.size);
 			deque_pop_front(&gf->whisper_buffer, nullptr, gf->whisper_buffer.size);
-			current_vad_state = {false, now_ms() - gf->start_timestamp_ms, 0, 0};
+			current_vad_state = {false, 0, 0, 0};
+			if (!reset_asr_resampler(gf)) {
+				gf->clear_buffers = true;
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+				continue;
+			}
 			clear_current_caption(gf);
 		}
 
@@ -436,7 +450,7 @@ void whisper_loop(void *data)
 		if (!gf->cleared_last_sub) {
 			// check if we should clear the current sub depending on the minimum subtitle duration
 			uint64_t now = now_ms();
-			if ((now - gf->last_sub_render_time) > gf->max_sub_duration) {
+			if (localvocal::ordered_duration(gf->last_sub_render_time, now).value_or(0) > gf->max_sub_duration) {
 				// clear the current sub, call the callback with an empty string
 				obs_log(gf->log_level,
 					"Clearing current subtitle. now: %lu ms, last: %lu ms", now,
@@ -451,6 +465,12 @@ void whisper_loop(void *data)
 				"ASR audio backlog exceeded 10 seconds; old audio dropped (%llu overload events)",
 				static_cast<unsigned long long>(overflows));
 			gf->reported_audio_overflows = overflows;
+		}
+		const auto discontinuities = gf->audio_discontinuities.load();
+		if (discontinuities != reported_discontinuities) {
+			obs_log(LOG_WARNING, "ASR source timestamp discontinuities=%llu; audio continuity reset",
+				static_cast<unsigned long long>(discontinuities));
+			reported_discontinuities = discontinuities;
 		}
 		drain_cloud_captions(gf);
 

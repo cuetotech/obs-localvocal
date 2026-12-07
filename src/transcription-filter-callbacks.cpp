@@ -253,7 +253,7 @@ void send_sentence_to_file(struct transcription_filter_data *gf,
 			obs_log(LOG_ERROR, "Exception opening/writing/closing file: %s", e.what());
 		}
 	} else {
-		if (result.start_timestamp_ms == 0 && result.end_timestamp_ms == 0) {
+		if (result.end_timestamp_ms <= result.start_timestamp_ms) {
 			// No timestamps, do not save the sentence to srt
 			return;
 		}
@@ -321,8 +321,12 @@ void send_caption_to_stream(DetectionResultWithText result, const std::string &s
 	obs_output_t *streaming_output = obs_frontend_get_streaming_output();
 	if (streaming_output) {
 		// calculate the duration in seconds
-		const double duration =
-			(double)(result.end_timestamp_ms - result.start_timestamp_ms) / 1000.0;
+		const auto span = localvocal::ordered_duration(result.start_timestamp_ms, result.end_timestamp_ms);
+		if (!span || !*span) {
+			obs_output_release(streaming_output);
+			return;
+		}
+		const double duration = static_cast<double>(*span) / 1000.0;
 		// prevent the duration from being too short or too long
 		const double effective_duration = std::min(std::max(2.0, duration), 7.0);
 		obs_log(gf->log_level,
@@ -357,14 +361,13 @@ void send_caption_to_webvtt(uint64_t possible_end_ts_ms, DetectionResultWithText
 			if (!muxer)
 				continue;
 
-			auto duration = result.end_timestamp_ms - result.start_timestamp_ms;
-			auto segment_start_ts = possible_end_ts_ms - duration;
-			if (segment_start_ts < output.start_timestamp_ms) {
-				duration -= output.start_timestamp_ms - segment_start_ts;
-				segment_start_ts = output.start_timestamp_ms;
-			}
-			webvtt_muxer_add_cue(muxer.get(), lang_to_track->second,
-					     segment_start_ts - output.start_timestamp_ms, duration,
+			const auto duration = localvocal::ordered_duration(result.start_timestamp_ms, result.end_timestamp_ms);
+			if (!duration)
+				continue;
+			const auto cue = localvocal::output_cue(possible_end_ts_ms, *duration, output.start_timestamp_ms);
+			if (!cue)
+				continue;
+			webvtt_muxer_add_cue(muxer.get(), lang_to_track->second, cue->start, cue->end,
 					     str_copy.c_str());
 		}
 	}
@@ -785,7 +788,11 @@ void recording_state_callback(enum obs_frontend_event event, void *data)
 				output_file.close();
 			}
 			gf_->sentence_number = 1;
-			gf_->start_timestamp_ms = now_ms();
+			{
+				std::lock_guard<std::mutex> audio_lock(gf_->whisper_buf_mutex);
+				gf_->start_timestamp_ms = now_ms();
+				discard_audio_input_locked(gf_, true);
+			}
 		}
 	} else if (event == OBS_FRONTEND_EVENT_RECORDING_STOPPING) {
 #ifdef ENABLE_WEBVTT
@@ -886,19 +893,11 @@ void clear_current_caption(transcription_filter_data *gf_, bool reset_cloud)
 void reset_caption_state(transcription_filter_data *gf_)
 {
 	clear_current_caption(gf_);
-	// flush the buffer
+	// Flush matching input metadata and request an ASR-owned reset.
 	{
 		std::lock_guard<std::mutex> lock(gf_->whisper_buf_mutex);
-		for (size_t c = 0; c < gf_->channels; c++) {
-			if (gf_->input_buffers[c].data != nullptr) {
-				deque_free(&gf_->input_buffers[c]);
-			}
-		}
-		if (gf_->info_buffer.data != nullptr) {
-			deque_free(&gf_->info_buffer);
-		}
+		discard_audio_input_locked(gf_);
 	}
-	gf_->clear_buffers = true;
 }
 
 void media_play_callback(void *data_, calldata_t *cd)
