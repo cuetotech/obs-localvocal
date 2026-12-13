@@ -526,22 +526,17 @@ void set_text_callback(uint64_t possible_end_ts, struct transcription_filter_dat
 		str_copy = remove_leading_trailing_nonalpha(str_copy);
 	}
 
-	// if suppression is enabled, check if the text is in the suppression list
-	if (!gf->filter_words_replace.empty()) {
+	// Settings and compiled rules are serialized by settings_mutex above.
+	if (!gf->compiled_suppression_rules.empty()) {
 		const std::string original_str_copy = str_copy;
-		// check if the text is in the suppression list
-		for (const auto &filter_words : gf->filter_words_replace) {
-			// if filter exists within str_copy, replace it with the replacement
-			str_copy = std::regex_replace(str_copy,
-						      std::regex(std::get<0>(filter_words),
-								 std::regex_constants::icase),
-						      std::get<1>(filter_words));
-		}
-		// if the text was modified, log the original and modified text
-		if (original_str_copy != str_copy) {
+		localvocal::apply_suppression_rules(str_copy, gf->compiled_suppression_rules,
+			[](std::size_t row, const char *error) {
+				obs_log(LOG_WARNING, "Suppression rule %zu disabled after match failure: %s",
+					row, error);
+			});
+		if (original_str_copy != str_copy)
 			obs_log(gf->log_level, "------ Suppressed text: '%s' -> '%s'",
 				original_str_copy.c_str(), str_copy.c_str());
-		}
 	}
 
 #ifdef ENABLE_WEBVTT

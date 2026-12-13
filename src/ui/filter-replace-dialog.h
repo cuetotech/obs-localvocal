@@ -3,6 +3,7 @@
 
 #include <QDialog>
 #include <QTableWidgetItem>
+#include <QLabel>
 
 #include "transcription-filter-data.h"
 
@@ -16,15 +17,16 @@ class FilterReplaceDialog : public QDialog {
 public:
 	explicit FilterReplaceDialog(QWidget *parent, transcription_filter_data *ctx_);
 	~FilterReplaceDialog();
+	localvocal::SuppressionRules rules() const;
 
 private:
 	Ui::FilterReplaceDialog *ui;
-	transcription_filter_data *ctx;
+	QLabel *validation_status;
+	void validateRules();
 
 private slots:
 	void addFilter();
 	void removeFilter();
-	void editFilter(QTableWidgetItem *item);
 	void addPrepopulatedFilter();
 };
 

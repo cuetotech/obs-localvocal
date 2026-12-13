@@ -459,19 +459,23 @@ void transcription_filter_update(void *data, obs_data_t *s)
 	int new_buffer_num_chars_per_line = (int)obs_data_get_int(s, "buffer_num_chars_per_line");
 	TokenBufferSegmentation new_buffer_output_type =
 		(TokenBufferSegmentation)obs_data_get_int(s, "buffer_output_type");
-	const char *filter_words_replace = obs_data_get_string(s, "filter_words_replace");
-	if (filter_words_replace != nullptr && strlen(filter_words_replace) > 0) {
-		obs_log(gf->log_level, "filter_words_replace: %s", filter_words_replace);
-		// deserialize the filter words replace
-		try {
-			gf->filter_words_replace =
-				deserialize_filter_words_replace(filter_words_replace);
-		} catch (const std::exception &e) {
-			obs_log(LOG_ERROR, "Error deserialising filter words: %s", e.what());
+	// Compile only when saved rules change, under the same mutex as inference.
+	try {
+		auto rules = deserialize_filter_words_replace(obs_data_get_string(s, "filter_words_replace"));
+		if (rules != gf->filter_words_replace) {
+			auto compiled = localvocal::compile_suppression_rules(
+				rules, [](std::size_t row, const char *error) {
+					obs_log(LOG_WARNING,
+						"Suppression rule %zu ignored: invalid regex (%s)", row, error);
+				});
+			gf->filter_words_replace = std::move(rules);
+			gf->compiled_suppression_rules = std::move(compiled);
 		}
-	} else {
-		// clear the filter words replace
+	} catch (const std::exception &e) {
+		// Do not keep stale active rules if the serialized settings are malformed.
 		gf->filter_words_replace.clear();
+		gf->compiled_suppression_rules.clear();
+		obs_log(LOG_WARNING, "Suppression rules ignored: %s", e.what());
 	}
 
 	if (gf->save_to_file) {
@@ -700,15 +704,6 @@ void transcription_filter_update(void *data, obs_data_t *s)
 			static_cast<long long>(gf->cloud_caption_options.max_age.count()));
 		gf->translate_cloud = obs_data_get_bool(s, "translate_cloud");
 		gf->cloud_audio_epoch_enabled.store(gf->translate_cloud);
-		// Also handle Cloud Translation being enabled after filter creation.
-		// Keep General transcription routing untouched.
-		if (localvocal::should_default_cloud_to_english(
-			    gf->translate_cloud, obs_data_get_string(s, "translate_cloud_output"),
-			    obs_data_get_string(s, "subtitle_sources"))) {
-			obs_data_set_string(s, "translate_cloud_output",
-					    localvocal::kEnglishSubtitlesSource);
-			obs_log(LOG_INFO, "Cloud destination set to English Subtitles; General output unchanged");
-		}
 		gf->translate_cloud_config.provider =
 			obs_data_get_string(s, "translate_cloud_provider");
 		gf->translate_cloud_config.model =
@@ -953,13 +948,6 @@ void *transcription_filter_create(obs_data_t *settings, obs_source_t *filter)
 	} else {
 		gf->text_source_name = subtitle_sources;
 	}
-	if (localvocal::should_default_cloud_to_english(
-		    obs_data_get_bool(settings, "translate_cloud"),
-		    obs_data_get_string(settings, "translate_cloud_output"), subtitle_sources)) {
-		obs_data_set_string(settings, "translate_cloud_output",
-				    localvocal::kEnglishSubtitlesSource);
-	}
-	create_obs_text_source_if_needed();
 	obs_log(gf->log_level, "clear paths and whisper context");
 	gf->whisper_model_file_currently_loaded = "";
 	gf->output_file_path = std::string("");

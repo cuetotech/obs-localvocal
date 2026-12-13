@@ -817,15 +817,14 @@ void add_advanced_group_properties(obs_properties_t *ppts, struct transcription_
 			UNUSED_PARAMETER(property);
 			struct transcription_filter_data *gf_ =
 				static_cast<struct transcription_filter_data *>(data_);
-			FilterReplaceDialog *filter_replace_dialog = new FilterReplaceDialog(
-				(QWidget *)obs_frontend_get_main_window(), gf_);
-			filter_replace_dialog->exec();
-			// store the filter data on the source settings
+			FilterReplaceDialog dialog((QWidget *)obs_frontend_get_main_window(), gf_);
+			dialog.exec();
+			// The Close button saves the draft, as before. Publish through OBS's
+			// settings update so validation and compilation use settings_mutex.
+			const std::string filter_data = serialize_filter_words_replace(dialog.rules());
 			obs_data_t *settings = obs_source_get_settings(gf_->context);
-			// serialize the filter data
-			const std::string filter_data =
-				serialize_filter_words_replace(gf_->filter_words_replace);
 			obs_data_set_string(settings, "filter_words_replace", filter_data.c_str());
+			obs_source_update(gf_->context, settings);
 			obs_data_release(settings);
 			return true;
 		},

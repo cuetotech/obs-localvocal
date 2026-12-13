@@ -25,6 +25,7 @@
 #include "whisper-utils/whisper-processing.h"
 #include "whisper-utils/audio-timing.h"
 #include "translation-hotkey-policy.h"
+#include "suppression-rules.h"
 #include "whisper-utils/token-buffer-thread.h"
 #include "translation/cloud-translation/translation-cloud.h"
 #include "translation/cloud-translation/sermon-context.h"
@@ -183,7 +184,8 @@ struct transcription_filter_data {
 	std::string target_lang;
 	std::string translation_output;
 	bool enable_token_ts_dtw = false;
-	std::vector<std::tuple<std::string, std::string>> filter_words_replace;
+	localvocal::SuppressionRules filter_words_replace;
+	localvocal::CompiledSuppressionRules compiled_suppression_rules; // guarded by settings_mutex
 	bool fix_utf8 = true;
 	bool enable_audio_chunks_callback = false;
 	bool source_signals_set = false;

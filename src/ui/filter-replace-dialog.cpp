@@ -1,18 +1,25 @@
 #include "filter-replace-dialog.h"
 #include "ui_filter-replace-dialog.h"
+#include <QLayout>
+#include <QStringList>
 
 FilterReplaceDialog::FilterReplaceDialog(QWidget *parent, transcription_filter_data *ctx_)
 	: QDialog(parent),
-	  ctx(ctx_),
-	  ui(new Ui::FilterReplaceDialog)
+	  ui(new Ui::FilterReplaceDialog),
+	  validation_status(new QLabel(this))
 {
 	ui->setupUi(this);
 
-	// populate the tableWidget with the filter_words_replace map
-	ui->tableWidget->setRowCount((int)ctx->filter_words_replace.size());
-	for (size_t i = 0; i < ctx->filter_words_replace.size(); i++) {
-		const std::string key = std::get<0>(ctx->filter_words_replace[i]);
-		const std::string value = std::get<1>(ctx->filter_words_replace[i]);
+	// Snapshot once; the dialog never mutates the inference thread's rule vector.
+	localvocal::SuppressionRules saved;
+	{
+		std::lock_guard<std::mutex> lock(ctx_->settings_mutex);
+		saved = ctx_->filter_words_replace;
+	}
+	ui->tableWidget->setRowCount(static_cast<int>(saved.size()));
+	for (std::size_t i = 0; i < saved.size(); ++i) {
+		const std::string &key = std::get<0>(saved[i]);
+		const std::string &value = std::get<1>(saved[i]);
 		ui->tableWidget->setItem((int)i, 0,
 					 new QTableWidgetItem(QString::fromStdString(key)));
 		ui->tableWidget->setItem((int)i, 1,
@@ -24,12 +31,14 @@ FilterReplaceDialog::FilterReplaceDialog(QWidget *parent, transcription_filter_d
 	// connect toolButton_remove
 	connect(ui->toolButton_remove, &QToolButton::clicked, this,
 		&FilterReplaceDialog::removeFilter);
-	// connect edit triggers
+	validation_status->setWordWrap(true);
+	layout()->addWidget(validation_status);
 	connect(ui->tableWidget, &QTableWidget::itemChanged, this,
-		&FilterReplaceDialog::editFilter);
+		[this](QTableWidgetItem *) { validateRules(); });
 	// connect toolButton_addPrepopulatedFilter
 	connect(ui->toolButton_addPrepopulatedFilter, &QToolButton::clicked, this,
 		&FilterReplaceDialog::addPrepopulatedFilter);
+	validateRules();
 }
 
 FilterReplaceDialog::~FilterReplaceDialog()
@@ -37,44 +46,47 @@ FilterReplaceDialog::~FilterReplaceDialog()
 	delete ui;
 }
 
+localvocal::SuppressionRules FilterReplaceDialog::rules() const
+{
+	localvocal::SuppressionRules draft;
+	for (int row = 0; row < ui->tableWidget->rowCount(); ++row) {
+		const auto *pattern = ui->tableWidget->item(row, 0);
+		const auto *replacement = ui->tableWidget->item(row, 1);
+		draft.emplace_back(pattern ? pattern->text().toStdString() : std::string{},
+			replacement ? replacement->text().toStdString() : std::string{});
+	}
+	return draft;
+}
+
+void FilterReplaceDialog::validateRules()
+{
+	QStringList errors;
+	localvocal::compile_suppression_rules(rules(), [&](std::size_t row, const char *error) {
+		errors.append(tr("Rule %1: %2").arg(static_cast<qulonglong>(row))
+			.arg(QString::fromUtf8(error)));
+	});
+	validation_status->setText(errors.isEmpty()
+		? tr("Regular expressions are case-insensitive. Empty rows are ignored.")
+		: tr("Invalid rules will be skipped. Correct them here:\n%1").arg(errors.join('\n')));
+}
+
 void FilterReplaceDialog::addFilter()
 {
-	ui->tableWidget->insertRow(ui->tableWidget->rowCount());
-	// add an empty filter_words_replace map entry
-	ctx->filter_words_replace.push_back(std::make_tuple("", ""));
+	const int row = ui->tableWidget->rowCount();
+	ui->tableWidget->insertRow(row);
+	ui->tableWidget->setItem(row, 0, new QTableWidgetItem());
+	ui->tableWidget->setItem(row, 1, new QTableWidgetItem());
+	ui->tableWidget->setCurrentCell(row, 0);
+	validateRules();
 }
 
 void FilterReplaceDialog::removeFilter()
 {
-	if (ui->tableWidget->currentRow() == -1) {
+	const int row = ui->tableWidget->currentRow();
+	if (row < 0)
 		return;
-	}
-	ui->tableWidget->removeRow(ui->tableWidget->currentRow());
-	// remove the filter_words_replace map entry
-	ctx->filter_words_replace.erase(ctx->filter_words_replace.begin() +
-					ui->tableWidget->currentRow() + 1);
-}
-
-void FilterReplaceDialog::editFilter(QTableWidgetItem *item)
-{
-	if (item->row() >= (int)ctx->filter_words_replace.size()) {
-		return;
-	}
-
-	std::string key;
-	if (ui->tableWidget->item(item->row(), 0) == nullptr) {
-		key = "";
-	} else {
-		key = ui->tableWidget->item(item->row(), 0)->text().toStdString();
-	}
-	std::string value;
-	if (ui->tableWidget->item(item->row(), 1) == nullptr) {
-		value = "";
-	} else {
-		value = ui->tableWidget->item(item->row(), 1)->text().toStdString();
-	}
-	// use the row number to update the filter_words_replace map
-	ctx->filter_words_replace[item->row()] = std::make_tuple(key, value);
+	ui->tableWidget->removeRow(row);
+	validateRules();
 }
 
 void FilterReplaceDialog::addPrepopulatedFilter()
@@ -94,10 +106,10 @@ void FilterReplaceDialog::addPrepopulatedFilter()
 	} else if (selected == "Korean Hallucinations") {
 		replace_pattern = "MBC.*";
 	}
-	ctx->filter_words_replace.push_back(std::make_tuple(replace_pattern, replace_value));
 	ui->tableWidget->insertRow(ui->tableWidget->rowCount());
 	ui->tableWidget->setItem(ui->tableWidget->rowCount() - 1, 0,
 				 new QTableWidgetItem(QString::fromStdString(replace_pattern)));
 	ui->tableWidget->setItem(ui->tableWidget->rowCount() - 1, 1,
 				 new QTableWidgetItem(QString::fromStdString(replace_value)));
+	validateRules();
 }
