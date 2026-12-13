@@ -67,6 +67,13 @@ int main()
 		check(asr_batch_allowed(true, epoch + 2, epoch + 2, 10, 10, false),
 		      "fresh batch accepted");
 	}
+	uint64_t last_milestone_epoch = 0;
+	check(!localvocal::asr_resume_milestone_due(true, 0, last_milestone_epoch), "startup is not resume");
+	check(!localvocal::asr_resume_milestone_due(true, 1, last_milestone_epoch), "paused milestone rejected");
+	check(!localvocal::asr_resume_milestone_due(false, 2, last_milestone_epoch), "local-only milestone rejected");
+	check(localvocal::asr_resume_milestone_due(true, 2, last_milestone_epoch), "first resumed milestone");
+	check(!localvocal::asr_resume_milestone_due(true, 2, last_milestone_epoch), "only once per stage per epoch");
+	check(localvocal::asr_resume_milestone_due(true, 4, last_milestone_epoch), "new resume gets its own milestone");
 	const std::vector<std::string> english{"English Subtitles"};
 	check(manage_cloud_caption_item("Subtitles Overlay", "English Subtitles", english),
 	      "shared English text controlled");

@@ -160,8 +160,12 @@ void apply_cloud_pause(bool paused)
 		if (transition && paused)
 			cloud_pause_epoch.fetch_add(1);
 		outputs = collect_outputs_locked(transition, paused);
-		if (transition && !paused)
-			cloud_pause_epoch.fetch_add(1);
+		if (transition && !paused) {
+			const auto resumed_epoch = cloud_pause_epoch.fetch_add(1) + 1;
+			obs_log(LOG_INFO, "ASR resume gate open: epoch=%llu steady_ns=%llu",
+				static_cast<unsigned long long>(resumed_epoch),
+				static_cast<unsigned long long>(localvocal::steady_now_ns()));
+		}
 	}
 	if (paused)
 		for (const auto &output : outputs)

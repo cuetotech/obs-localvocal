@@ -391,6 +391,8 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 				pcm32f_size * sizeof(float));
 	}
 
+	if (vad_state != VAD_STATE_PARTIAL)
+		report_asr_resume_milestone(gf, gf->asr_resume_final_reported, "first_final_segment");
 	auto inference_start_ts = now_ms();
 	const auto audit_inference_start = std::chrono::steady_clock::now();
 
@@ -407,6 +409,8 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 		bfree(pcm32f_data);
 		return;
 	}
+	if (vad_state != VAD_STATE_PARTIAL)
+		report_asr_resume_milestone(gf, gf->asr_resume_inference_reported, "first_final_inference_returned");
 	inference_result.audit_asr_source_span_ms = static_cast<int64_t>(*source_span);
 	inference_result.audit_asr_audio_ms = static_cast<int64_t>(
 		localvocal::frames_to_ns(pcm32f_size, WHISPER_SAMPLE_RATE) / localvocal::ns_per_ms);
@@ -471,6 +475,8 @@ void whisper_loop(void *data)
 			deque_pop_front(&gf->resampled_buffer, nullptr, gf->resampled_buffer.size);
 			deque_pop_front(&gf->whisper_buffer, nullptr, gf->whisper_buffer.size);
 			current_vad_state = {false, 0, 0, 0};
+			if (gf->vad)
+				gf->vad->reset_stream();
 			if (!reset_asr_resampler(gf)) {
 				{
 					std::lock_guard<std::mutex> audio_lock(gf->whisper_buf_mutex);
@@ -543,19 +549,17 @@ void whisper_loop(void *data)
 		if (gf->input_cv.has_value())
 			gf->input_cv->notify_one();
 
-		// Sleep using the condition variable wshiper_thread_cv
-		// This will wake up the thread if there is new data in the input buffer
-		// or if the whisper context is null
-		bool input_empty;
-		{
-			std::lock_guard<std::mutex> audio_lock(gf->whisper_buf_mutex);
-			input_empty = gf->input_buffers[0].size == 0;
-		}
-		std::unique_lock<std::mutex> lock(gf->whisper_ctx_mutex);
-		if (input_empty || !localvocal::asr_audio_admitted(
-					   gf->cloud_audio_epoch_enabled.load(),
-					   localvocal_translation_epoch())) {
-			gf->wshiper_thread_cv.wait_for(lock, std::chrono::milliseconds(250));
+		// Check queue/reset and enter the wait under the SAME mutex used by
+		// audio producers. A first post-F8 packet cannot arrive in a gap
+		// between checking the queue and sleeping. wait_for releases the
+		// mutex while asleep; the bounded timeout still services maintenance
+		// and context shutdown even if a non-audio notification is missed.
+		std::unique_lock<std::mutex> audio_lock(gf->whisper_buf_mutex);
+		if (!gf->clear_buffers.load() &&
+		    (gf->input_buffers[0].size == 0 ||
+		     !localvocal::asr_audio_admitted(gf->cloud_audio_epoch_enabled.load(),
+						    localvocal_translation_epoch()))) {
+			gf->wshiper_thread_cv.wait_for(audio_lock, std::chrono::milliseconds(250));
 		}
 	}
 

@@ -30,6 +30,16 @@ inline bool asr_batch_allowed(bool cloud_enabled, uint64_t captured_epoch,
 	return !reset_pending && captured_generation == current_generation &&
 	       (!cloud_enabled || cloud_audio_epoch_matches(captured_epoch, current_epoch));
 }
+// Worker-owned marker. Report each first-resume milestone once per running
+// cloud epoch, never for initial startup, paused or local-only processing.
+inline bool asr_resume_milestone_due(bool cloud_enabled, uint64_t epoch,
+				    uint64_t &last_epoch) noexcept
+{
+	if (!cloud_enabled || epoch == 0 || pause_epoch_is_paused(epoch) || last_epoch == epoch)
+		return false;
+	last_epoch = epoch;
+	return true;
+}
 // Candidate policy: two minutes covers a short Scripture interruption without
 // keeping stale discourse across a service break. No extra operator control.
 class PauseContextWindow {

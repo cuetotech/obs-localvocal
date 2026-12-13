@@ -195,6 +195,9 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 	struct transcription_filter_data *gf =
 		static_cast<struct transcription_filter_data *>(data);
 
+	// Snapshot at callback entry. A callback that began in a superseded epoch
+	// must not be admitted merely because F8 occurred while acquiring locks.
+	const auto callback_epoch = localvocal_translation_epoch();
 	// Lazy initialization of source signals
 	if (!gf->source_signals_set) {
 		// obs_filter_get_parent only works in the filter function
@@ -230,6 +233,8 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 			return audio;
 		const auto pause_epoch = localvocal_translation_epoch();
 		const bool cloud_enabled = gf->cloud_audio_epoch_enabled.load();
+		if (cloud_enabled && callback_epoch != pause_epoch)
+			return audio;
 		if (gf->audio_pause_epoch != pause_epoch) {
 			// The first packet in a new pause epoch can never share an ASR
 			// segment with packets from the prior epoch.
@@ -238,13 +243,17 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 				gf->wshiper_thread_cv.notify_one();
 			}
 			gf->audio_pause_epoch = pause_epoch;
+			gf->audio_resume_receipt_ns = 0;
 		}
 		// Do not copy, resample or queue paused microphone audio. Return the
 		// original OBS audio unchanged so the mixer and encoders keep receiving it.
 		if (!localvocal::asr_audio_admitted(cloud_enabled, pause_epoch))
 			return audio;
+		const auto receipt_ns = localvocal::steady_now_ns();
+		if (cloud_enabled && pause_epoch != 0 && gf->audio_resume_receipt_ns == 0)
+			gf->audio_resume_receipt_ns = receipt_ns;
 		const auto packet = gf->audio_packet_clock.observe(audio->timestamp,
-			localvocal::steady_now_ns(), audio->frames, gf->sample_rate);
+			receipt_ns, audio->frames, gf->sample_rate);
 		if (packet.discontinuity) {
 			// No speech segment may combine samples across a source timestamp jump.
 			for (size_t c = 0; c < gf->channels; ++c)

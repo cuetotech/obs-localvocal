@@ -19,3 +19,41 @@
 5. Test pause during filter enable/disable, scene collection changes, settings/model changes, and normal shutdown. Preserve existing context retention and F7 cancellation semantics. Verify caption source routing, rendering, and no crashes. CI tests cover policy and compilation; only actual OBS/CUDA recording can establish runtime behavior.
 
 No new forced GPU cancellation path in this candidate. Consider cooperative abort in a separate experiment only after the exact backend's cancellation/reuse behavior is qualified.
+
+## Seamless full-page replacement and fresh VAD follow-up
+
+Readable pages retain their full calculated dwell and two-line layout. If an
+unexpired next page for the same destination/language identity and generation
+is already ready, replace the entire page directly; do not write empty text
+between pages. If there is no eligible successor, clear normally at dwell end.
+Never wait extra for the provider, change reading speed, append rolling words,
+or preserve a stale page on reset, expiry, failed replacement or destination
+change. No changes to cloud requests, prompts, rolling context or translation
+models. Source-update callbacks do not guarantee physical frame timing.
+
+F7/F8 continuity reset explicitly clears the Silero recurrent and segmentation
+state on the ASR worker along with retained PCM/resampler state, without
+destroying the Silero session or Whisper model. A callback that entered in a
+superseded epoch is rejected; only callbacks admitted in the new running epoch
+can enqueue. No additional warm-up or new pre-roll: normal 32 ms VAD windows,
+minimum eight-window (256 ms) batch and existing onset padding/thresholds are
+unchanged. The worker waits on the audio-buffer mutex to avoid a missed first
+packet wakeup. An already-admitted inference may still finish before fresh
+work can start. This gates OBS callback admission, not samples buffered in
+hardware/OBS upstream of the callback.
+
+At F8 the log records gate-open epoch and monotonic time. The ASR worker emits
+one milestone per epoch and stage: first resampled PCM, first Active VAD
+speech detection (not physical acoustic onset), first final segment handed
+to inference, first final inference return (may be empty/silence). Each has
+filter, epoch, generation, first admitted callback receipt and steady time.
+Join subsequent submitted/completed/page-source-updated audit events by
+filter, generation and actual sequence; don't infer that the first final
+inference necessarily produces a translation. Compare to Dec 13 service and
+check initial words using authorized audio/recording; no automatic VAD tuning.
+
+Regression covers same-destination replacement, full dwell, idle clear,
+different destinations, reset, expired successors, failed replacement and
+per-epoch milestone idempotence. Actual OBS projector frame continuity,
+audio integrity, first-caption latency and CUDA residency require off-air
+validation before promotion.

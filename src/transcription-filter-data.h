@@ -145,8 +145,12 @@ struct transcription_filter_data {
 	std::atomic<bool> clear_buffers{false};
 	bool audio_reset_clears_context = false; // whisper_buf_mutex; never downgrade a real reset
 	uint64_t audio_pause_epoch = 0; // whisper_buf_mutex
+	uint64_t audio_resume_receipt_ns = 0; // whisper_buf_mutex; first accepted callback of epoch
 	uint64_t asr_batch_pause_epoch = 0; // ASR thread
 	uint64_t asr_decoder_pause_epoch = 0; // ASR thread; last successful decode epoch
+	uint64_t asr_resume_receipt_ns = 0; // ASR thread snapshot, not a physical onset timestamp
+	uint64_t asr_resume_batch_reported = 0, asr_resume_vad_reported = 0;
+	uint64_t asr_resume_final_reported = 0, asr_resume_inference_reported = 0;
 	std::atomic<bool> cloud_audio_epoch_enabled{false};
 	localvocal::AudioPacketClock audio_packet_clock; // whisper_buf_mutex
 	localvocal::ResampledSampleClock resampled_clock; // ASR thread only

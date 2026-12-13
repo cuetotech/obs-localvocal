@@ -12,6 +12,27 @@
 #include <Windows.h>
 #endif
 
+// Milestones are emitted by the ASR worker, never by the audio callback.
+// Receipt time measures OBS callback admission, not physical microphone onset.
+void report_asr_resume_milestone(transcription_filter_data *gf, uint64_t &last_epoch,
+				 const char *stage)
+{
+	if (!gf->asr_resume_receipt_ns || !asr_batch_current(gf) ||
+	    !localvocal::asr_resume_milestone_due(gf->cloud_audio_epoch_enabled.load(),
+						 gf->asr_batch_pause_epoch, last_epoch))
+		return;
+	const auto now = localvocal::steady_now_ns();
+	obs_log(LOG_INFO,
+		"ASR resume milestone: filter=%llu epoch=%llu generation=%llu stage=%s first_packet_ns=%llu steady_ns=%llu since_packet_ms=%llu",
+		static_cast<unsigned long long>(gf->audit_filter_instance),
+		static_cast<unsigned long long>(gf->asr_batch_pause_epoch),
+		static_cast<unsigned long long>(gf->asr_batch_generation), stage,
+		static_cast<unsigned long long>(gf->asr_resume_receipt_ns),
+		static_cast<unsigned long long>(now),
+		static_cast<unsigned long long>(localvocal::ordered_duration(
+			gf->asr_resume_receipt_ns, now).value_or(0) / localvocal::ns_per_ms));
+}
+
 // Extract only complete packets whose PCM fits the work buffer. The batch
 // cursor is independent of the retained resampled-buffer cursor.
 int get_data_from_buf_and_resample(transcription_filter_data *gf)
@@ -42,6 +63,7 @@ int get_data_from_buf_and_resample(transcription_filter_data *gf)
 		}
 		gf->asr_batch_generation = gf->caption_generation.load();
 		gf->asr_batch_pause_epoch = gf->audio_pause_epoch;
+		gf->asr_resume_receipt_ns = gf->audio_resume_receipt_ns;
 		for (size_t c = 0; c < gf->channels; ++c) {
 			memset(gf->copy_buffers[c], 0, gf->frames * sizeof(float));
 			deque_pop_front(&gf->input_buffers[c], gf->copy_buffers[c],
@@ -71,9 +93,11 @@ int get_data_from_buf_and_resample(transcription_filter_data *gf)
 	// The first input sample anchors this continuous resampling run. Actual
 	// output sample counts account for resampler delay and retained windows.
 	gf->resampled_clock.append(batch.span.start, frames);
-	if (frames)
+	if (frames) {
 		deque_push_back(&gf->resampled_buffer, resampled[0],
 				static_cast<size_t>(frames) * sizeof(float));
+		report_asr_resume_milestone(gf, gf->asr_resume_batch_reported, "first_resampled_pcm");
+	}
 	return 0;
 }
 
@@ -168,12 +192,14 @@ vad_state vad_based_segmentation(transcription_filter_data *gf, vad_state last_v
 		return last_vad_state;
 	std::vector<float> vad_input;
 	const auto batch = take_resampled(gf, vad_input, windows * window);
-	if (!batch)
+	if (!batch || !asr_batch_current(gf))
 		return last_vad_state;
 	{
 		ProfileScope("vad->process");
 		gf->vad->process(vad_input, !last_vad_state.vad_on);
 	}
+	if (!asr_batch_current(gf))
+		return last_vad_state;
 	const auto start_ms = batch->start / localvocal::ns_per_ms;
 	const auto end_ms = batch->end / localvocal::ns_per_ms;
 	vad_state current = {false, start_ms, end_ms, 0};
@@ -189,6 +215,8 @@ vad_state vad_based_segmentation(transcription_filter_data *gf, vad_state last_v
 	}
 
 	for (size_t i = 0; i < stamps.size(); ++i) {
+		if (!asr_batch_current(gf))
+			return current;
 		// Preserve the original sample selection/pre-roll policy.
 		const int first = i > 0 ? stamps[i - 1].end :
 			(std::max)(0, stamps[i].start - WHISPER_SAMPLE_RATE / 10);
@@ -205,6 +233,7 @@ vad_state vad_based_segmentation(transcription_filter_data *gf, vad_state last_v
 			continuing ? std::optional<uint64_t>(last_vad_state.start_ts_offest_ms) : std::nullopt);
 		current = {true, span.start, span.end,
 			   continuing ? last_vad_state.last_partial_segment_end_ts : 0};
+		report_asr_resume_milestone(gf, gf->asr_resume_vad_reported, "first_vad_speech_detected");
 		deque_push_back(&gf->whisper_buffer, vad_input.data() + first,
 				static_cast<size_t>(end - first) * sizeof(float));
 

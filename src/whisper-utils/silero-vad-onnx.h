@@ -48,6 +48,9 @@ private:
 	void predict(const std::vector<float> &data);
 
 public:
+	// Reset recurrent and segmentation history without destroying the ONNX session.
+	// Called only by the ASR worker at an audio continuity boundary.
+	void reset_stream() { reset_states(true); }
 	void process(const std::vector<float> &input_wav, bool reset_state = true);
 	void process(const std::vector<float> &input_wav, std::vector<float> &output_wav);
 	void collect_chunks(const std::vector<float> &input_wav, std::vector<float> &output_wav);

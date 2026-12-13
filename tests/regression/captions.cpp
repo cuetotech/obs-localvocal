@@ -24,11 +24,18 @@ template<class F> void eventually(F condition)
 struct Screen {
 	std::mutex mutex;
 	std::vector<std::pair<std::string, Pipeline::Clock::time_point>> shown;
+	std::vector<std::string> updates;
 	void publish(const std::string &text)
 	{
 		std::lock_guard<std::mutex> lock(mutex);
+		updates.push_back(text);
 		if (!text.empty())
 			shown.push_back({text, Pipeline::Clock::now()});
+	}
+	std::vector<std::string> history()
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		return updates;
 	}
 	size_t count()
 	{
@@ -201,6 +208,93 @@ int main()
 			check(sink->has("translation_started", 2) && sink->has("translation_completed", 3) &&
 			      sink->has("translation_completed", 4), "each grouped segment retains its own translation lifecycle");
 			check(sink->lost == 0, "audit capture without loss");
+		}
+		{
+			Screen screen;
+			Pipeline p;
+			localvocal::CaptionOptions opts;
+			opts.readable = true;
+			opts.min_dwell = opts.max_dwell = 400ms;
+			p.configure(opts);
+			auto a = request(1, screen, "Page A");
+			auto b = request(2, screen, "Page B");
+			a.grouping_key = b.grouping_key = "same destination and language";
+			check(p.submit(std::move(a)), "first seamless page submitted");
+			eventually([&] { return screen.count() == 1; });
+			check(p.submit(std::move(b)), "next seamless page submitted");
+			eventually([&] { return p.stats().ready == 1; });
+			eventually([&] { return screen.count() == 2; });
+			const auto h = screen.history();
+			check(h.size() >= 2 && h[0] == "Page A" && h[1] == "Page B",
+			      "ready same-destination page directly replaces without blank update");
+			{
+				std::lock_guard<std::mutex> lock(screen.mutex);
+				check(screen.shown[1].second - screen.shown[0].second >= 400ms,
+				      "seamless replacement preserves complete reading dwell");
+			}
+			eventually([&] { return screen.history().size() == 3; });
+			check(screen.history() == std::vector<std::string>{"Page A", "Page B", ""},
+			      "idle clears after last full dwell");
+		}
+		{
+			Screen old_screen, new_screen;
+			Pipeline p;
+			localvocal::CaptionOptions opts;
+			opts.readable = true;
+			opts.min_dwell = opts.max_dwell = 400ms;
+			p.configure(opts);
+			auto a = request(1, old_screen, "Old destination");
+			auto b = request(2, new_screen, "New destination");
+			a.grouping_key = "old";
+			b.grouping_key = "new";
+			check(p.submit(std::move(a)), "old destination submitted");
+			eventually([&] { return old_screen.count() == 1; });
+			check(p.submit(std::move(b)), "new destination submitted");
+			eventually([&] { return p.stats().ready == 1; });
+			eventually([&] { return new_screen.count() == 1; });
+			check(old_screen.history() == std::vector<std::string>{"Old destination", ""},
+			      "different destination must clear old text");
+			p.reset();
+			check(new_screen.history() == std::vector<std::string>{"New destination", ""},
+			      "reset immediately clears visible replacement");
+		}
+		{
+			Screen screen;
+			Pipeline p;
+			localvocal::CaptionOptions opts;
+			opts.readable = true;
+			opts.min_dwell = opts.max_dwell = 400ms;
+			opts.max_age = 200ms;
+			p.configure(opts);
+			auto a = request(1, screen, "Current");
+			auto b = request(2, screen, "Expired");
+			a.grouping_key = b.grouping_key = "same";
+			check(p.submit(std::move(a)), "current page submitted");
+			eventually([&] { return screen.count() == 1; });
+			check(p.submit(std::move(b)), "expiring page submitted");
+			eventually([&] { return p.stats().ready == 1; });
+			eventually([&] { return p.stats().expired == 1; });
+			check(screen.history() == std::vector<std::string>{"Current", ""},
+			      "expired successor does not retain stale page or flash stale text");
+		}
+		{
+			Screen screen;
+			Pipeline p;
+			localvocal::CaptionOptions opts;
+			opts.readable = true;
+			opts.min_dwell = opts.max_dwell = 400ms;
+			p.configure(opts);
+			auto a = request(1, screen, "Current");
+			auto b = request(2, screen, "Cannot publish");
+			a.grouping_key = b.grouping_key = "same";
+			b.publish = [](const std::string &) { throw std::runtime_error("injected publication failure"); };
+			check(p.submit(std::move(a)), "current page submitted before failing successor");
+			eventually([&] { return screen.count() == 1; });
+			check(p.submit(std::move(b)), "failing successor submitted");
+			eventually([&] { return p.stats().ready == 1; });
+			eventually([&] { return p.stats().failed == 1; });
+			check(screen.history() == std::vector<std::string>{"Current", ""},
+			      "failed replacement clears prior visible page");
 		}
 		check(!localvocal::backend_requires_reload(0, 0, false, false),
 		      "unchanged backend");

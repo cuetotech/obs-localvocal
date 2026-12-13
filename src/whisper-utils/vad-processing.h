@@ -54,6 +54,8 @@ vad_state vad_disabled_segmentation(transcription_filter_data *gf, vad_state las
 vad_state vad_based_segmentation(transcription_filter_data *gf, vad_state last_vad_state);
 vad_state hybrid_vad_segmentation(transcription_filter_data *gf, vad_state last_vad_state);
 bool reset_asr_resampler(transcription_filter_data *gf);
+void report_asr_resume_milestone(transcription_filter_data *gf, uint64_t &last_epoch,
+				 const char *stage);
 void initialize_vad(transcription_filter_data *gf, const char *silero_vad_model_file);
 
 #endif // VAD_PROCESSING_H

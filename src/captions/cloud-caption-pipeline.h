@@ -159,6 +159,17 @@ private:
 		std::shared_ptr<std::atomic<bool>> publish_ack;
 		std::vector<uint64_t> audit_members;
 	};
+	void clear_display_locked()
+	{
+		if (clear_) {
+			try {
+				clear_("");
+			} catch (...) {
+				++stats_.failed;
+			}
+			clear_ = {};
+		}
+	}
 	void invalidate_locked()
 	{
 		cancel_->store(true);
@@ -175,14 +186,7 @@ private:
 		completed_.clear();
 		last_key_.clear();
 		last_result_.clear();
-		if (clear_) {
-			try {
-				clear_("");
-			} catch (...) {
-				++stats_.failed;
-			}
-			clear_ = {};
-		}
+		clear_display_locked();
 		cv_.notify_all();
 	}
 	void translate_loop()
@@ -326,9 +330,11 @@ private:
 					++stats_.grouped;
 				}
 			}
+			bool last_page_published = false;
 			int64_t page_index = 0;
 			const auto page_count = static_cast<int64_t>(ready.pages.size());
 			for (const auto &page : ready.pages) {
+				last_page_published = false;
 				if (stopping_ || ready.generation != generation_) {
 					emit_caption_audit(ready.audit, "cancelled_presentation", first_sequence,
 							   ready.generation, ready.submitted, {}, false, &ready.audit_members,
@@ -359,6 +365,7 @@ private:
 				const auto published = Clock::now();
 				const auto until = published + dwell;
 				const bool acknowledged = ready.publish_ack && ready.publish_ack->load();
+				last_page_published = !ready.publish_ack || acknowledged;
 				emit_caption_audit(ready.audit,
 						   acknowledged ? "page_source_updated" : "page_publication_unconfirmed",
 						   first_sequence, ready.generation, ready.submitted, page, false,
@@ -376,14 +383,24 @@ private:
 						   -1, -1, false, false, page_index, page_count, dwell.count(), actual);
 				++page_index;
 			}
-			if (ready.generation == generation_ && clear_ &&
-			    (options.readable || ready_.empty())) {
-				try {
-					clear_("");
-				} catch (...) {
-					++stats_.failed;
+			if (ready.generation == generation_ && clear_) {
+				if (options.readable) {
+					// Preserve the complete page only across an immediately ready,
+					// valid successor to the identical destination/language pair.
+					// No extra hold time, network wait, shortened dwell or rolling
+					// text. The next loop still rechecks expiry before publication.
+					const bool replace_directly = last_page_published &&
+						!ready.grouping_key.empty() && !ready_.empty() &&
+						ready_.front().generation == generation_ &&
+						ready_.front().grouping_key == ready.grouping_key &&
+						!ready_.front().pages.empty() &&
+						static_cast<bool>(ready_.front().publish) &&
+						Clock::now() - ready_.front().submitted < options.max_age;
+					if (!replace_directly)
+						clear_display_locked();
+				} else if (ready_.empty()) {
+					clear_display_locked();
 				}
-				clear_ = {};
 			}
 		}
 	}
