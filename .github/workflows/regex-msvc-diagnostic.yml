@@ -1,0 +1,24 @@
+name: Deployed LocalVocal regex compatibility (MSVC)
+on:
+  push:
+    branches: [diagnostics/regex-msvc-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build and test exact deployed replacement loop
+        shell: pwsh
+        run: |
+          cmake -S tests/diagnostics/regex-msvc -B build-regex-diagnostic -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+          cmake --build build-regex-diagnostic --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'Compile failed' }
+          ctest --test-dir build-regex-diagnostic -C Release -V
+          if ($LASTEXITCODE -ne 0) { throw 'Regex validation failed' }
