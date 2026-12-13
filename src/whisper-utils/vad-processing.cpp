@@ -19,7 +19,10 @@ int get_data_from_buf_and_resample(transcription_filter_data *gf)
 	localvocal::AudioPacketBatch batch;
 	{
 		std::lock_guard<std::mutex> lock(gf->whisper_buf_mutex);
-		if (gf->clear_buffers.load() || gf->input_buffers[0].size == 0)
+		const bool cloud_enabled = gf->cloud_audio_epoch_enabled.load();
+		const auto epoch = localvocal_translation_epoch();
+		if (gf->clear_buffers.load() || gf->input_buffers[0].size == 0 ||
+		    (cloud_enabled && !localvocal::cloud_audio_epoch_matches(gf->audio_pause_epoch, epoch)))
 			return 1;
 		const size_t limit = (std::min)(gf->frames,
 			static_cast<size_t>(gf->sample_rate) * 10);
@@ -61,6 +64,10 @@ int get_data_from_buf_and_resample(transcription_filter_data *gf)
 			return 1;
 		}
 	}
+	// A pause/resume while resampling invalidates this copied batch. The worker
+	// will reset the resampler, VAD and retained PCM before its next batch.
+	if (!asr_batch_current(gf))
+		return 1;
 	// The first input sample anchors this continuous resampling run. Actual
 	// output sample counts account for resampler delay and retained windows.
 	gf->resampled_clock.append(batch.span.start, frames);
@@ -111,7 +118,7 @@ static std::optional<localvocal::AudioSpan> take_resampled(transcription_filter_
 vad_state vad_disabled_segmentation(transcription_filter_data *gf, vad_state state)
 {
 	if (get_data_from_buf_and_resample(gf) != 0) {
-		if (!gf->clear_buffers.load() && gf->whisper_buffer.size > 0) {
+		if (asr_batch_current(gf) && gf->whisper_buffer.size > 0) {
 			run_inference_and_callbacks(gf, state.start_ts_offest_ms,
 						    state.end_ts_offset_ms, VAD_STATE_WAS_OFF);
 			state = {false, state.end_ts_offset_ms, state.end_ts_offset_ms, 0};

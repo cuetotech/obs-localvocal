@@ -25,6 +25,7 @@
 #include "whisper-utils/whisper-processing.h"
 #include "whisper-utils/audio-timing.h"
 #include "translation-hotkey-policy.h"
+#include "translation-hotkeys.h"
 #include "suppression-rules.h"
 #include "whisper-utils/token-buffer-thread.h"
 #include "translation/cloud-translation/translation-cloud.h"
@@ -145,6 +146,7 @@ struct transcription_filter_data {
 	bool audio_reset_clears_context = false; // whisper_buf_mutex; never downgrade a real reset
 	uint64_t audio_pause_epoch = 0; // whisper_buf_mutex
 	uint64_t asr_batch_pause_epoch = 0; // ASR thread
+	uint64_t asr_decoder_pause_epoch = 0; // ASR thread; last successful decode epoch
 	std::atomic<bool> cloud_audio_epoch_enabled{false};
 	localvocal::AudioPacketClock audio_packet_clock; // whisper_buf_mutex
 	localvocal::ResampledSampleClock resampled_clock; // ASR thread only
@@ -325,6 +327,16 @@ inline void discard_audio_input_locked(transcription_filter_data *gf, bool new_o
 	++gf->caption_generation;
 	gf->audio_reset_clears_context |= reset_context;
 	gf->clear_buffers = true;
+}
+
+// Worker-owned batch fields; the generation, reset flag and global epoch are
+// atomic. A transition can invalidate even PCM already removed from the queue.
+inline bool asr_batch_current(const transcription_filter_data *gf) noexcept
+{
+	return localvocal::asr_batch_allowed(gf->cloud_audio_epoch_enabled.load(),
+		gf->asr_batch_pause_epoch, localvocal_translation_epoch(),
+		gf->asr_batch_generation, gf->caption_generation.load(),
+		gf->clear_buffers.load());
 }
 
 // Audio packet info

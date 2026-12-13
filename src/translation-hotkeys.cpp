@@ -73,6 +73,7 @@ std::vector<std::string> collect_outputs_locked(bool transition, bool paused = f
 			std::lock_guard<std::mutex> audio_lock(gf->whisper_buf_mutex);
 			discard_audio_input_locked(gf, false, false);
 		}
+		gf->wshiper_thread_cv.notify_one();
 		localvocal::emit_caption_runtime_audit(gf->cloud_audit,
 			paused ? "translation_paused" : "translation_resumed",
 			gf->audit_filter_instance, gf->caption_generation.load(),
@@ -166,8 +167,9 @@ void apply_cloud_pause(bool paused)
 		for (const auto &output : outputs)
 			clear_text_source(output);
 	set_visible(!paused, outputs);
-	obs_log(LOG_INFO, "Translation %s: %zu cloud destinations; microphone unchanged",
-		paused ? "PAUSED (F7)" : "RESUMED (F8)", outputs.size());
+	obs_log(LOG_INFO, "Translation %s: %zu cloud destinations; microphone unchanged; cloud ASR admission %s",
+		paused ? "PAUSED (F7)" : "RESUMED (F8)", outputs.size(),
+		paused ? "closed" : "open");
 }
 
 void on_pause(void *, obs_hotkey_id, obs_hotkey_t *, bool pressed)

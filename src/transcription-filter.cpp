@@ -229,13 +229,20 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 		if (!audio->frames || !gf->sample_rate || audio->frames > gf->frames)
 			return audio;
 		const auto pause_epoch = localvocal_translation_epoch();
+		const bool cloud_enabled = gf->cloud_audio_epoch_enabled.load();
 		if (gf->audio_pause_epoch != pause_epoch) {
 			// The first packet in a new pause epoch can never share an ASR
 			// segment with packets from the prior epoch.
-			if (gf->cloud_audio_epoch_enabled.load())
+			if (cloud_enabled) {
 				discard_audio_input_locked(gf, false, false);
+				gf->wshiper_thread_cv.notify_one();
+			}
 			gf->audio_pause_epoch = pause_epoch;
 		}
+		// Do not copy, resample or queue paused microphone audio. Return the
+		// original OBS audio unchanged so the mixer and encoders keep receiving it.
+		if (!localvocal::asr_audio_admitted(cloud_enabled, pause_epoch))
+			return audio;
 		const auto packet = gf->audio_packet_clock.observe(audio->timestamp,
 			localvocal::steady_now_ns(), audio->frames, gf->sample_rate);
 		if (packet.discontinuity) {

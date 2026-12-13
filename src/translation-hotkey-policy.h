@@ -17,6 +17,19 @@ inline bool cloud_audio_epoch_matches(uint64_t captured, uint64_t current) noexc
 {
 	return captured == current && !pause_epoch_is_paused(current);
 }
+// F7 gates only the ASR copy of audio for cloud-enabled filters. Local-only
+// filters keep processing, even while the global cloud pause epoch is odd.
+inline bool asr_audio_admitted(bool cloud_enabled, uint64_t epoch) noexcept
+{
+	return !cloud_enabled || !pause_epoch_is_paused(epoch);
+}
+inline bool asr_batch_allowed(bool cloud_enabled, uint64_t captured_epoch,
+			      uint64_t current_epoch, uint64_t captured_generation,
+			      uint64_t current_generation, bool reset_pending) noexcept
+{
+	return !reset_pending && captured_generation == current_generation &&
+	       (!cloud_enabled || cloud_audio_epoch_matches(captured_epoch, current_epoch));
+}
 // Candidate policy: two minutes covers a short Scripture interruption without
 // keeping stale discourse across a service break. No extra operator control.
 class PauseContextWindow {
@@ -45,7 +58,7 @@ private:
 	std::optional<Clock::time_point> started_;
 };
 
-// Runtime pause is independent from mic mute, filter enablement and Whisper.
+// Runtime pause is independent from mic mute, filter enablement and model lifetime.
 inline bool cloud_submission_allowed(bool cloud_enabled, bool paused, bool nonempty_input)
 {
 	return cloud_enabled && !paused && nonempty_input;

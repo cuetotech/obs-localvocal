@@ -149,6 +149,8 @@ struct DetectionResultWithText run_whisper_inference(struct transcription_filter
 	}
 
 	std::lock_guard<std::mutex> settings_lock(gf->settings_mutex);
+	if (!asr_batch_current(gf))
+		return {DETECTION_RESULT_UNKNOWN, "", t0, t1, {}, ""};
 	if (pcm32f_data_ == nullptr || pcm32f_num_samples == 0) {
 		obs_log(LOG_ERROR, "run_whisper_inference: pcm32f_data is null or size is 0");
 		return {DETECTION_RESULT_UNKNOWN, "", t0, t1, {}, ""};
@@ -202,6 +204,13 @@ struct DetectionResultWithText run_whisper_inference(struct transcription_filter
 		return {DETECTION_RESULT_UNKNOWN, "", t0, t1, {}, ""};
 	}
 
+	// F7 must never wait for the inference/settings locks. An already admitted
+	// decode may finish, but a batch invalidated while acquiring locks cannot start.
+	if (!asr_batch_current(gf)) {
+		if (should_free_buffer)
+			bfree(pcm32f_data);
+		return {DETECTION_RESULT_UNKNOWN, "", t0, t1, {}, ""};
+	}
 	const auto saved_prompt = gf->whisper_params.initial_prompt;
 	std::string context_prompt; // Must outlive whisper_full below.
 	if (gf->n_context_sentences > 0 && !gf->last_transcription_sentence.empty()) {
@@ -231,8 +240,17 @@ struct DetectionResultWithText run_whisper_inference(struct transcription_filter
 		// whisper_params_tmp.suppress_blank = false;
 		// whisper_params_pretty_print(gf->whisper_params);
 		// whisper_params_pretty_print(whisper_params_tmp);
-		whisper_full_result = whisper_full(gf->whisper_context, gf->whisper_params,
+		// Clear Whisper's implicit decoder history on the first decode in a new
+		// resume epoch, without changing the saved no_context setting or model.
+		auto inference_params = gf->whisper_params;
+		const bool new_epoch = gf->cloud_audio_epoch_enabled.load() &&
+			gf->asr_decoder_pause_epoch != gf->asr_batch_pause_epoch;
+		if (new_epoch)
+			inference_params.no_context = true;
+		whisper_full_result = whisper_full(gf->whisper_context, inference_params,
 						   pcm32f_data, (int)pcm32f_size);
+		if (whisper_full_result == 0 && asr_batch_current(gf))
+			gf->asr_decoder_pause_epoch = gf->asr_batch_pause_epoch;
 	} catch (const std::exception &e) {
 		gf->whisper_params.initial_prompt = saved_prompt;
 		obs_log(LOG_ERROR, "Whisper exception: %s. Filter restart is required", e.what());
@@ -247,6 +265,10 @@ struct DetectionResultWithText run_whisper_inference(struct transcription_filter
 	if (should_free_buffer) {
 		bfree(pcm32f_data);
 	}
+
+	// Do not decode tokens or auto-detect language from a superseded batch.
+	if (!asr_batch_current(gf))
+		return {DETECTION_RESULT_UNKNOWN, "", t0, t1, {}, ""};
 
 	std::string language = gf->whisper_params.language;
 	if (gf->whisper_params.language == nullptr || strlen(gf->whisper_params.language) == 0 ||
@@ -348,7 +370,7 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 	// add 50ms of silence to the beginning and end of the buffer
 	const size_t pcm32f_size = gf->whisper_buffer.size / sizeof(float);
 	const auto generation = gf->asr_batch_generation;
-	if (gf->clear_buffers.load() || generation != gf->caption_generation.load() || !pcm32f_size)
+	if (!asr_batch_current(gf) || !pcm32f_size)
 		return;
 	const auto source_span = localvocal::ordered_duration(start_offset_ms, end_offset_ms);
 	if (!source_span || *source_span == 0) {
@@ -378,6 +400,13 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 	// output inference result to a text source
 	inference_result.audit_asr_inference_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::steady_clock::now() - audit_inference_start).count();
+	if (!asr_batch_current(gf)) {
+		obs_log(LOG_INFO, "ASR superseded batch discarded: filter=%llu inference=%lld ms",
+			static_cast<unsigned long long>(gf->audit_filter_instance),
+			static_cast<long long>(inference_result.audit_asr_inference_ms));
+		bfree(pcm32f_data);
+		return;
+	}
 	inference_result.audit_asr_source_span_ms = static_cast<int64_t>(*source_span);
 	inference_result.audit_asr_audio_ms = static_cast<int64_t>(
 		localvocal::frames_to_ns(pcm32f_size, WHISPER_SAMPLE_RATE) / localvocal::ns_per_ms);
@@ -389,7 +418,7 @@ void run_inference_and_callbacks(transcription_filter_data *gf, uint64_t start_o
 	set_text_callback(inference_start_ts, gf, inference_result, generation);
 
 	if (gf->enable_audio_chunks_callback && vad_state != VAD_STATE_PARTIAL &&
-	    generation == gf->caption_generation.load()) {
+	    asr_batch_current(gf)) {
 		audio_chunk_callback(gf, pcm32f_data, pcm32f_size_with_silence, vad_state,
 				     inference_result);
 	}
@@ -461,12 +490,15 @@ void whisper_loop(void *data)
 			}
 		}
 
-		if (gf->vad_mode == VAD_MODE_HYBRID) {
-			current_vad_state = hybrid_vad_segmentation(gf, current_vad_state);
-		} else if (gf->vad_mode == VAD_MODE_ACTIVE) {
-			current_vad_state = vad_based_segmentation(gf, current_vad_state);
-		} else if (gf->vad_mode == VAD_MODE_DISABLED) {
-			current_vad_state = vad_disabled_segmentation(gf, current_vad_state);
+		if (localvocal::asr_audio_admitted(gf->cloud_audio_epoch_enabled.load(),
+						   localvocal_translation_epoch())) {
+			if (gf->vad_mode == VAD_MODE_HYBRID) {
+				current_vad_state = hybrid_vad_segmentation(gf, current_vad_state);
+			} else if (gf->vad_mode == VAD_MODE_ACTIVE) {
+				current_vad_state = vad_based_segmentation(gf, current_vad_state);
+			} else if (gf->vad_mode == VAD_MODE_DISABLED) {
+				current_vad_state = vad_disabled_segmentation(gf, current_vad_state);
+			}
 		}
 
 		if (!gf->cleared_last_sub) {
@@ -514,8 +546,15 @@ void whisper_loop(void *data)
 		// Sleep using the condition variable wshiper_thread_cv
 		// This will wake up the thread if there is new data in the input buffer
 		// or if the whisper context is null
+		bool input_empty;
+		{
+			std::lock_guard<std::mutex> audio_lock(gf->whisper_buf_mutex);
+			input_empty = gf->input_buffers[0].size == 0;
+		}
 		std::unique_lock<std::mutex> lock(gf->whisper_ctx_mutex);
-		if (gf->input_buffers->size == 0) {
+		if (input_empty || !localvocal::asr_audio_admitted(
+					   gf->cloud_audio_epoch_enabled.load(),
+					   localvocal_translation_epoch())) {
 			gf->wshiper_thread_cv.wait_for(lock, std::chrono::milliseconds(250));
 		}
 	}

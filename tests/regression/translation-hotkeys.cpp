@@ -44,6 +44,29 @@ int main()
 	check(!localvocal::cloud_audio_epoch_matches(1, 2), "paused audio cannot leak after resume");
 	check(!localvocal::cloud_audio_epoch_matches(0, 2), "pre-pause in-flight ASR cannot submit after resume");
 	check(localvocal::cloud_audio_epoch_matches(2, 2), "fresh post-resume audio can submit");
+	using localvocal::asr_audio_admitted;
+	using localvocal::asr_batch_allowed;
+	check(asr_audio_admitted(true, 0), "running cloud ASR admits audio");
+	check(!asr_audio_admitted(true, 1), "F7 drops cloud ASR input");
+	check(asr_audio_admitted(true, 2), "F8 admits fresh audio");
+	check(asr_audio_admitted(false, 1), "standalone transcription not paused");
+	check(asr_batch_allowed(true, 0, 0, 4, 4, false), "current batch can decode");
+	check(!asr_batch_allowed(true, 0, 1, 4, 4, false), "F7 invalidates copied PCM before flush");
+	check(!asr_batch_allowed(true, 1, 1, 5, 5, false), "paused batch cannot decode");
+	check(!asr_batch_allowed(true, 0, 2, 4, 4, false), "rapid F7/F8 invalidates old in-flight work");
+	check(!asr_batch_allowed(true, 1, 2, 5, 5, false), "paused PCM cannot decode on F8");
+	check(!asr_batch_allowed(true, 2, 2, 6, 6, true), "fresh PCM waits for reset");
+	check(!asr_batch_allowed(true, 2, 2, 5, 6, false), "settings/discontinuity invalidates batch");
+	check(asr_batch_allowed(true, 2, 2, 6, 6, false), "fresh resumed batch can decode after reset");
+	check(asr_batch_allowed(false, 0, 1, 7, 7, false), "local-only worker ignores cloud epoch");
+	check(!asr_batch_allowed(false, 0, 1, 7, 8, false), "local-only generation safety retained");
+	for (uint64_t epoch = 2; epoch < 200; epoch += 2) {
+		check(!asr_audio_admitted(true, epoch + 1), "repeated pause drops input");
+		check(!asr_batch_allowed(true, epoch, epoch + 2, 9, 9, false),
+		      "old in-flight result rejected across repeated rapid transitions");
+		check(asr_batch_allowed(true, epoch + 2, epoch + 2, 10, 10, false),
+		      "fresh batch accepted");
+	}
 	const std::vector<std::string> english{"English Subtitles"};
 	check(manage_cloud_caption_item("Subtitles Overlay", "English Subtitles", english),
 	      "shared English text controlled");

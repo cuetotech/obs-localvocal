@@ -513,6 +513,11 @@ void set_text_callback(uint64_t possible_end_ts, struct transcription_filter_dat
 	std::lock_guard<std::mutex> settings_lock(gf->settings_mutex);
 	if (expected_generation != UINT64_MAX && expected_generation != gf->caption_generation)
 		return;
+	if (gf->cloud_audio_epoch_enabled.load() &&
+	    resultIn.translation_pause_epoch != UINT64_MAX &&
+	    !localvocal::cloud_audio_epoch_matches(resultIn.translation_pause_epoch,
+						 localvocal_translation_epoch()))
+		return;
 	DetectionResultWithText result = resultIn;
 
 	std::string str_copy = result.text;
