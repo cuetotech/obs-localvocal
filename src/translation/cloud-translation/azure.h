@@ -1,5 +1,6 @@
 #pragma once
 #include "ITranslator.h"
+#include <atomic>
 #include <memory>
 
 class CurlHelper; // Forward declaration
@@ -8,7 +9,9 @@ class AzureTranslator : public ITranslator {
 public:
 	AzureTranslator(
 		const std::string &api_key, const std::string &location = "",
-		const std::string &endpoint = "https://api.cognitive.microsofttranslator.com");
+		const std::string &endpoint = "https://api.cognitive.microsofttranslator.com",
+		std::shared_ptr<std::atomic<bool>> cancelled = {},
+		long timeout_ms = 5000);
 	~AzureTranslator() override;
 
 	std::string translate(const std::string &text, const std::string &target_lang,
@@ -21,4 +24,6 @@ private:
 	std::string location_;
 	std::string endpoint_;
 	std::unique_ptr<CurlHelper> curl_helper_;
+	std::shared_ptr<std::atomic<bool>> cancelled_;
+	long timeout_ms_;
 };

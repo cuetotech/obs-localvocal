@@ -275,23 +275,33 @@ struct obs_audio_data *transcription_filter_filter_audio(void *data, struct obs_
 		// calculate timestamp offset from the start of the stream
 		info.timestamp_offset_ns = packet.span.start;
 		deque_push_back(&gf->info_buffer, &info, sizeof(info));
-		// Keep the live audio path bounded; trim complete packets and their paired metadata.
+		// Keep every live audio mode bounded; trim complete packets and paired metadata.
 		// Never wait for Google or caption dwell in this callback. Report gaps on the ASR thread.
-		if (gf->sermon_mode) {
-			const size_t limit =
-				static_cast<size_t>(gf->sample_rate) * 10 * sizeof(float);
-			bool dropped = false;
-			while (gf->input_buffers[0].size > limit &&
-			       gf->info_buffer.size >= sizeof(transcription_filter_audio_info)) {
+		const auto overflow = localvocal::trim_audio_backlog(
+			gf->input_buffers[0].size / sizeof(float), gf->sample_rate,
+			[gf](uint64_t queued_frames) -> uint64_t {
+				if (gf->info_buffer.size < sizeof(transcription_filter_audio_info))
+					return 0;
 				transcription_filter_audio_info old_info{};
-				deque_pop_front(&gf->info_buffer, &old_info, sizeof(old_info));
+				deque_peek_front(&gf->info_buffer, &old_info, sizeof(old_info));
+				if (!old_info.frames || old_info.frames > queued_frames)
+					return 0;
+				const size_t bytes = static_cast<size_t>(old_info.frames) * sizeof(float);
 				for (size_t c = 0; c < gf->channels; ++c)
-					deque_pop_front(&gf->input_buffers[c], nullptr,
-							old_info.frames * sizeof(float));
-				dropped = true;
-			}
-			if (dropped) {
-				++gf->audio_overflow_events;
+					if (gf->input_buffers[c].size < bytes)
+						return 0;
+				deque_pop_front(&gf->info_buffer, nullptr, sizeof(old_info));
+				for (size_t c = 0; c < gf->channels; ++c)
+					deque_pop_front(&gf->input_buffers[c], nullptr, bytes);
+				return old_info.frames;
+			});
+		if (overflow != localvocal::AudioBacklogResult::unchanged) {
+			++gf->audio_overflow_events;
+			if (overflow == localvocal::AudioBacklogResult::inconsistent) {
+				// Incomplete metadata must not leave unbounded or unpaired PCM behind.
+				discard_audio_input_locked(gf);
+			} else {
+				// The remaining packets retain their timestamps; invalidate any earlier ASR batch.
 				++gf->caption_generation;
 				gf->audio_reset_clears_context = true;
 				gf->clear_buffers = true;

@@ -412,6 +412,54 @@ int main()
 		}
 		{
 			Screen screen;
+			std::atomic<bool> started{false}, release{false};
+			Pipeline p;
+			localvocal::CaptionOptions opts;
+			opts.capacity = 2;
+			p.configure(opts);
+			auto sink = std::make_shared<RecordingAudit>();
+			auto blocked = request(1, screen, "in-flight");
+			blocked.final = false;
+			blocked.translate = [&](auto cancelled, long) {
+				started = true;
+				while (!release && !cancelled->load())
+					std::this_thread::sleep_for(1ms);
+				return "in-flight";
+			};
+			check(p.submit(std::move(blocked)), "start in-flight work");
+			eventually([&] { return started.load(); });
+			check(p.submit(request(2, screen, "first final")), "queue first final");
+			auto partial = request(3, screen, "stale partial");
+			partial.final = false;
+			add_audit(partial, sink, "compatible");
+			check(p.submit(std::move(partial)), "fill queue with partial");
+			auto replacement = request(4, screen, "new partial");
+			replacement.final = false;
+			add_audit(replacement, sink, "compatible");
+			check(p.submit(std::move(replacement)), "full queue coalesces pending partial");
+			check(sink->has("partial_superseded", 3), "superseded partial audit");
+			check(p.submit(request(5, screen, "second final")), "final evicts pending partial");
+			check(sink->has("partial_evicted_for_final", 4), "evicted partial audit");
+			auto overflow_final = request(6, screen, "overflow final");
+			add_audit(overflow_final, sink, "compatible");
+			check(!p.submit(std::move(overflow_final)), "final-only full queue rejects final");
+			auto overflow_partial = request(7, screen, "overflow partial");
+			overflow_partial.final = false;
+			check(!p.submit(std::move(overflow_partial)), "partial cannot evict finalized work");
+			check(p.stats().pending == 2 && p.stats().rejected == 2 &&
+			      p.stats().submitted == 5 && sink->has("submission_rejected", 6),
+			      "queue bounds, submission and rejection statistics preserved");
+			release = true;
+			eventually([&] { return p.stats().translated == 3; });
+			auto completed = p.take_completed();
+			check(completed.size() == 2 && completed[0].context == 2 &&
+			      completed[1].context == 5 && completed[0].sequence == 2 &&
+			      completed[1].sequence == 5, "surviving finals translate and archive in order");
+			check(!sink->has("translation_started", 3) &&
+			      !sink->has("translation_started", 4), "evicted partials never translate");
+		}
+		{
+			Screen screen;
 			Pipeline p;
 			o.max_age = 30ms;
 			p.configure(o);

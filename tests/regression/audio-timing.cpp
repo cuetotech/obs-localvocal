@@ -1,4 +1,5 @@
 #include "../../src/whisper-utils/audio-timing.h"
+#include <deque>
 #include <iostream>
 #include <stdexcept>
 
@@ -16,6 +17,35 @@ int main()
 			check(frames_to_ns(rate / 100, rate) == 10 * ns_per_ms, "10 ms conversion");
 			check(frames_to_ns(static_cast<uint64_t>(rate) * 10, rate) == 10 * ns_per_second, "ten seconds");
 		}
+		// Simulate a stalled worker and unequal-size packets on two channels. At
+		// the exact bound retain everything, then drop whole oldest packets only.
+		std::deque<uint32_t> packets{480, 960, 478560};
+		std::deque<uint64_t> timestamps{0, 10 * ns_per_ms, 30 * ns_per_ms};
+		uint64_t left = 480000, right = 480000;
+		auto drop = [&](uint64_t queued) -> uint64_t {
+			if (packets.empty() || timestamps.empty() || packets.front() > queued ||
+			    packets.front() > left || packets.front() > right)
+				return 0;
+			const auto n = packets.front();
+			packets.pop_front();
+			timestamps.pop_front();
+			left -= n;
+			right -= n;
+			return n;
+		};
+		check(trim_audio_backlog(left, 48000, drop) == AudioBacklogResult::unchanged,
+		      "exact backlog limit keeps all packets");
+		packets.push_back(960);
+		timestamps.push_back(10 * ns_per_second);
+		left += 960;
+		right += 960;
+		check(trim_audio_backlog(left, 48000, drop) == AudioBacklogResult::trimmed,
+		      "overload drops complete packets");
+		check(left == 479520 && right == left && packets.size() == 2 &&
+		      timestamps.size() == 2 && timestamps.front() == 30 * ns_per_ms,
+		      "retained PCM and metadata aligned with remaining timestamp");
+		check(trim_audio_backlog(480001, 48000, [](uint64_t) { return 0u; }) ==
+		      AudioBacklogResult::inconsistent, "missing metadata requires reset");
 		AudioPacketBatch batch;
 		check(batch.append(0, 480, 48000, 960), "zero is valid start");
 		check(batch.append(10 * ns_per_ms, 480, 48000, 960), "second packet");

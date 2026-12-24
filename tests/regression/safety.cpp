@@ -1,7 +1,9 @@
 #include "../../src/text/caption-text.h"
 #include "../../src/transcription-utils.h"
 #include "../../src/model-utils/model-integrity.h"
+#include "../../src/whisper-utils/whisper-temperature-safety.h"
 #include <iostream>
+#include <limits>
 #include <random>
 #include <thread>
 #include <future>
@@ -40,6 +42,22 @@ template<class F> void fails(F action, const char *name)
 int main()
 {
 	try {
+		auto check_temperature = [&](float t, float inc, float expected_t,
+					     float expected_inc, const char *name) {
+			localvocal::sanitize_whisper_temperature(t, inc);
+			check(t == expected_t && inc == expected_inc, name);
+		};
+		const auto nan = std::numeric_limits<float>::quiet_NaN();
+		const auto inf = std::numeric_limits<float>::infinity();
+		check_temperature(0.2f, 1.4e-17f, 0.2f, 0.0f, "spinner residue disables fallback");
+		check_temperature(0.2f, 0.009f, 0.2f, 0.0f, "subthreshold increment");
+		check_temperature(0.2f, 0.01f, 0.2f, 0.01f, "minimum valid increment");
+		check_temperature(0.2f, 0.2f, 0.2f, 0.2f, "valid temperature preserved");
+		check_temperature(0.0f, 0.0f, 0.0f, 0.0f, "zero fallback preserved");
+		check_temperature(-0.2f, -0.1f, 0.0f, 0.0f, "negative values sanitized");
+		check_temperature(1.2f, nan, 1.0f, 0.0f, "upper clamp and NaN increment");
+		check_temperature(nan, inf, 0.0f, 0.0f, "non-finite settings sanitized");
+		check_temperature(-inf, 0.1f, 0.0f, 0.1f, "infinite temperature reset");
 		for (const std::string &text :
 		     {std::string("God"), std::string("Amen!"), std::string("7"),
 		      std::string("John 3:16"), std::string("\"Do not fear.\""),

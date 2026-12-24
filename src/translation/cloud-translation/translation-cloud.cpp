@@ -24,24 +24,30 @@ std::unique_ptr<ITranslator> createTranslator(const CloudTranslatorConfig &confi
 		return std::make_unique<GoogleTranslator>(config.access_key, config.cancelled,
 							  config.timeout_ms);
 	} else if (config.provider == "deepl") {
-		return std::make_unique<DeepLTranslator>(config.access_key, config.free);
+		return std::make_unique<DeepLTranslator>(config.access_key, config.free,
+						 config.cancelled, config.timeout_ms);
 	} else if (config.provider == "azure") {
-		return std::make_unique<AzureTranslator>(config.access_key, config.region);
+		return std::make_unique<AzureTranslator>(config.access_key, config.region,
+						 "https://api.cognitive.microsofttranslator.com",
+						 config.cancelled, config.timeout_ms);
 		// } else if (config.provider == "aws") {
 		//     return std::make_unique<AWSTranslator>(config.access_key, config.secret_key, config.region);
 	} else if (config.provider == "papago") {
-		return std::make_unique<PapagoTranslator>(config.access_key, config.secret_key);
+		return std::make_unique<PapagoTranslator>(config.access_key, config.secret_key,
+						  config.cancelled, config.timeout_ms);
 	} else if (config.provider == "claude") {
 		return std::make_unique<ClaudeTranslator>(
 			config.access_key,
-			config.model.empty() ? "claude-3-sonnet-20240229" : config.model);
+			config.model.empty() ? "claude-3-sonnet-20240229" : config.model,
+			config.cancelled, config.timeout_ms);
 	} else if (config.provider == "openai") {
 		return std::make_unique<OpenAITranslator>(config);
 	} else if (config.provider == "compatible") {
 		return std::make_unique<ChatCompatibleTranslator>(config);
 	} else if (config.provider == "api") {
 		return std::make_unique<CustomApiTranslator>(config.endpoint, config.body,
-							     config.response_json_path);
+							     config.response_json_path, config.cancelled,
+						     config.timeout_ms);
 	}
 	throw TranslationError("Unknown translation provider: " + config.provider);
 }

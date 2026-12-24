@@ -6,11 +6,14 @@
 using json = nlohmann::json;
 
 AzureTranslator::AzureTranslator(const std::string &api_key, const std::string &location,
-				 const std::string &endpoint)
+				 const std::string &endpoint,
+				 std::shared_ptr<std::atomic<bool>> cancelled, long timeout_ms)
 	: api_key_(api_key),
 	  location_(location),
 	  endpoint_(endpoint),
-	  curl_helper_(std::make_unique<CurlHelper>())
+	  curl_helper_(std::make_unique<CurlHelper>()),
+	  cancelled_(cancelled),
+	  timeout_ms_(timeout_ms)
 {
 }
 
@@ -51,7 +54,6 @@ std::string AzureTranslator::translate(const std::string &text, const std::strin
 		curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &response);
 		curl_easy_setopt(curl.get(), CURLOPT_SSL_VERIFYPEER, 1L);
 		curl_easy_setopt(curl.get(), CURLOPT_SSL_VERIFYHOST, 2L);
-		curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, 30L);
 
 		// Set up POST request
 		curl_easy_setopt(curl.get(), CURLOPT_POST, 1L);
@@ -73,7 +75,8 @@ std::string AzureTranslator::translate(const std::string &text, const std::strin
 		curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers);
 
 		// Perform request
-		CURLcode res = curl_easy_perform(curl.get());
+		CURLcode res =
+			CurlHelper::performControlled(curl.get(), cancelled_.get(), timeout_ms_);
 
 		// Clean up headers
 		curl_slist_free_all(headers);

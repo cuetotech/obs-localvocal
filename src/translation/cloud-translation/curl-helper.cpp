@@ -1,4 +1,5 @@
 #include "curl-helper.h"
+#include <algorithm>
 #include <mutex>
 #include <memory>
 
@@ -85,4 +86,36 @@ void CurlHelper::setSSLVerification(CURL *curl, bool verify)
 
 	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, verify_peer);
 	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, verify_host);
+}
+
+namespace {
+int cancel_transfer(void *user, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
+{
+	const auto *cancelled = static_cast<const std::atomic<bool> *>(user);
+	return cancelled && cancelled->load() ? 1 : 0;
+}
+} // namespace
+
+CURLcode CurlHelper::performControlled(CURL *curl, std::atomic<bool> *cancelled,
+				      long timeout_ms)
+{
+	if (!curl)
+		return CURLE_BAD_FUNCTION_ARGUMENT;
+	if (cancelled && cancelled->load())
+		return CURLE_ABORTED_BY_CALLBACK;
+	if (timeout_ms <= 0)
+		return CURLE_OPERATION_TIMEDOUT;
+	const long timeout = (std::min)(5000L, timeout_ms);
+	CURLcode status;
+	if ((status = curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L)) != CURLE_OK ||
+	    (status = curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS,
+				       (std::min)(2000L, timeout))) != CURLE_OK ||
+	    (status = curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout)) != CURLE_OK ||
+	    (status = curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L)) != CURLE_OK ||
+	    (status = curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cancel_transfer)) != CURLE_OK ||
+	    (status = curl_easy_setopt(curl, CURLOPT_XFERINFODATA,
+				       cancelled)) != CURLE_OK)
+		return status;
+	status = curl_easy_perform(curl);
+	return cancelled && cancelled->load() ? CURLE_ABORTED_BY_CALLBACK : status;
 }

@@ -77,6 +77,25 @@ private:
 	uint32_t rate_ = 0;
 	bool anchored_ = false;
 };
+// Drop only complete oldest packets, irrespective of recognition/caption mode.
+// The caller supplies a checked removal of paired metadata and all PCM channels.
+// A failed removal signals a corrupt queue that the caller must discard/reset.
+enum class AudioBacklogResult { unchanged, trimmed, inconsistent };
+template <typename DropOldest>
+AudioBacklogResult trim_audio_backlog(uint64_t queued_frames, uint32_t sample_rate,
+                                      DropOldest drop_oldest)
+{
+	const uint64_t limit = static_cast<uint64_t>(sample_rate) * 10;
+	bool trimmed = false;
+	while (queued_frames > limit) {
+		const auto dropped = drop_oldest(queued_frames);
+		if (!dropped || dropped > queued_frames)
+			return AudioBacklogResult::inconsistent;
+		queued_frames -= dropped;
+		trimmed = true;
+	}
+	return trimmed ? AudioBacklogResult::trimmed : AudioBacklogResult::unchanged;
+}
 // A batch owns only metadata for packets actually accepted by the PCM copy.
 // The caller pushes the rejected packet back; it must not influence the span.
 struct AudioPacketBatch {

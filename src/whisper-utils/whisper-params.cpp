@@ -2,7 +2,23 @@
 
 #include <obs-module.h>
 
+#include "whisper-temperature-safety.h"
+
 #define MT_ obs_module_text
+
+static void sanitize_temperature_params(whisper_full_params &params)
+{
+	const float temperature = params.temperature;
+	const float temperature_inc = params.temperature_inc;
+
+	localvocal::sanitize_whisper_temperature(params.temperature, params.temperature_inc);
+
+	if (params.temperature != temperature || params.temperature_inc != temperature_inc) {
+		obs_log(LOG_WARNING,
+			"Whisper temperature settings out of range (temperature: %g, temperature_inc: %g), using temperature: %.2f, temperature_inc: %.2f",
+			temperature, temperature_inc, params.temperature, params.temperature_inc);
+	}
+}
 
 void whisper_params_pretty_print(whisper_full_params &params)
 {
@@ -139,6 +155,8 @@ void apply_whisper_params_from_settings(whisper_full_params &params, obs_data_t 
 	params.greedy.best_of = (int)obs_data_get_int(settings, "greedy.best_of");
 	params.beam_search.beam_size = (int)obs_data_get_int(settings, "beam_search.beam_size");
 	params.beam_search.patience = (float)obs_data_get_double(settings, "beam_search.patience");
+
+	sanitize_temperature_params(params);
 }
 
 void add_whisper_params_group_properties(obs_properties_t *ppts)

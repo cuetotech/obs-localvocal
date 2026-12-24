@@ -2,6 +2,7 @@
 
 #include "caption-layout.h"
 #include "caption-audit-types.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <condition_variable>
@@ -96,13 +97,17 @@ public:
 		std::lock_guard<std::mutex> lock(mutex_);
 		const auto sequence = ++next_sequence_;
 		const auto submitted = Clock::now();
-		if (stopping_ || pending_.size() >= options_.capacity) {
+		const auto reject = [&] {
 			emit_caption_audit(request.audit, "submission_rejected", sequence, generation_, submitted, {}, true);
 			++stats_.rejected;
 			++group_barrier_; // Never merge across a rejected submission.
 			return false;
-		}
+		};
+		if (stopping_)
+			return reject();
+
 		// Only pending partials are coalesced. Never discard a final as a duplicate phrase.
+		// Coalesce before checking capacity so a newer partial can replace a queued one.
 		if (!request.final) {
 			for (auto it = pending_.begin(); it != pending_.end();) {
 				if (!it->request.final) {
@@ -114,6 +119,19 @@ public:
 					++it;
 			}
 		}
+		// Prefer a finalized segment over an expendable pending partial at capacity.
+		// Keep the surviving work in submission order; never evict a final or in-flight work.
+		if (request.final && pending_.size() >= options_.capacity) {
+			auto partial = std::find_if(pending_.begin(), pending_.end(),
+						    [](const Work &work) { return !work.request.final; });
+			if (partial != pending_.end()) {
+				emit_caption_audit(partial->request.audit, "partial_evicted_for_final",
+						   partial->sequence, partial->generation, partial->submitted);
+				pending_.erase(partial);
+			}
+		}
+		if (pending_.size() >= options_.capacity)
+			return reject();
 		emit_caption_audit(request.audit, "submitted", sequence, generation_, submitted, {}, true);
 		pending_.push_back(
 			{sequence, generation_, submitted, std::move(request), group_barrier_});
