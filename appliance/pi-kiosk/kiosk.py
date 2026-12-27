@@ -369,6 +369,8 @@ class Display:
     source: str = ""
     translation: str = ""
     direction: str = ""
+    paired_source: str = ""
+    language_note: str = ""
     seq: int = 0
     drops: int = 0
     audio_minutes: float = 0.0
@@ -384,6 +386,19 @@ class ReadyCaption:
     work: Work
     translation: str
     direction: str
+    original: str
+    language_note: str
+
+
+def fixed_language_pair(original, translation, direction):
+    """Return Korean above English; never label unknown direction."""
+    if not original or not translation:
+        return "—", "—"
+    if direction == "한국어 → EN":
+        return original, translation
+    if direction == "EN → 한국어":
+        return translation, original
+    return "—", "—"
 
 
 def readable_dwell(text):
@@ -447,7 +462,7 @@ class Pipeline:
             if self.display.source and now >= self.display.source_until:
                 self.publish(source="")
             if self.display.translation and now >= self.display.target_until:
-                self.publish(translation="", direction="")
+                self.publish(translation="", direction="", paired_source="", language_note="")
             while self.ready:
                 candidate = self.ready[0]
                 work = candidate.work
@@ -470,6 +485,7 @@ class Pipeline:
                 self.target_since = now
                 self.target_dwell = readable_dwell(candidate.translation)
                 self.publish(translation=candidate.translation, direction=candidate.direction,
+                             paired_source=candidate.original, language_note=candidate.language_note,
                              seq=work.seq, target_until=work.ended + self.cfg.max_age_s)
                 self.terminal(work, "success")
                 break
@@ -545,7 +561,7 @@ class Pipeline:
     def stage(self, work, phase):
         self.pending[work.seq] = (work.generation, work.ended, phase)
 
-    def queue_caption(self, work, translation, direction):
+    def queue_caption(self, work, translation, direction, original, language_note=""):
         # Serial inference only; explicit phase/ID guards also reject duplicate
         # or delayed callbacks rather than relying on transport ordering.
         if not self.fresh(work, "translation"):
@@ -553,7 +569,7 @@ class Pipeline:
         if len(self.ready) >= 2:
             self.terminal(self.ready.popleft().work, "skipped")
         self.stage(work, "ready")
-        self.ready.append(ReadyCaption(dataclasses.replace(work, pcm=b""), translation, direction))
+        self.ready.append(ReadyCaption(dataclasses.replace(work, pcm=b""), translation, direction, original, language_note))
         self.snapshot()
 
     def timeout(self, work):
@@ -612,9 +628,14 @@ class Pipeline:
                     return
                 self.failures = 0
                 self.publish(status="Listening / 듣는 중" if translation else "Language uncertain / 언어 불확실")
-                if translation:
+                if translation and source in ("ko", "en"):
+                    note = ""
+                    if set(transcript.codes) != {source}:
+                        note = ("Mixed/uncertain input · " if transcript.codes else "Language inferred · ") + (
+                            "Korean-dominant original" if source == "ko" else "English-dominant original")
                     self.queue_caption(work, translation,
-                                       {"en": "EN → 한국어", "ko": "한국어 → EN"}.get(source, ""))
+                                       {"en": "EN → 한국어", "ko": "한국어 → EN"}[source],
+                                       transcript.text, note)
                 else:
                     self.terminal(work, "skipped")
                     self.publish()
@@ -819,12 +840,33 @@ def main():
     direction = tk.Label(root, bg="#080d18", fg="#8bd1ff", font=(family, max(14, height // 48)),
                          pady=12)
     direction.pack(fill="x")
-    target = tk.Label(root, bg="#080d18", fg="#ffffff", font=(family, max(22, height // 16), "bold"),
-                      wraplength=int(width * .90), justify="center")
-    target.pack(expand=True, fill="both", padx=35, pady=15)
-    source = tk.Label(root, bg="#152238", fg="#b9cce0", font=(family, max(16, height // 30)),
-                      wraplength=int(width * .90), justify="center", pady=18)
-    source.pack(fill="x", padx=24, pady=24)
+    panes = tk.Frame(root, bg="#080d18")
+    panes.pack(expand=True, fill="both", padx=24, pady=(0, 12))
+    panes.grid_columnconfigure(0, weight=1)
+    for row in (0, 1):
+        panes.grid_rowconfigure(row, weight=1, uniform="language")
+    def language_pane(row, title, bg):
+        frame = tk.Frame(panes, bg=bg)
+        frame.grid(row=row, column=0, sticky="nsew", pady=4)
+        frame.grid_propagate(False)
+        frame.grid_columnconfigure(0, weight=1)
+        frame.grid_rowconfigure(1, weight=1)
+        header = tk.Label(frame, text=title, bg=bg, fg="#8bd1ff",
+                          font=(family, max(14, height // 48)), anchor="w", padx=18)
+        header.grid(row=0, column=0, sticky="ew")
+        label = tk.Label(frame, text="—", bg=bg, fg="#ffffff",
+                         font=(family, max(22, height // 18), "bold"),
+                         wraplength=int(width * .88), justify="center", padx=14)
+        label.grid(row=1, column=0, sticky="nsew")
+        return label
+    korean = language_pane(0, "한국어 · Korean", "#101c30")
+    english = language_pane(1, "English · 영어", "#152238")
+
+    def show_pair(original, translation, route):
+        for label, text in zip((korean, english), fixed_language_pair(original, translation, route)):
+            size = max(14, min(height // 18, int(height // 18 * min(1.0, 160 / max(1, len(text))))))
+            label.configure(text=text, font=(family, size, "bold"))
+
     pipeline = None
     demo = False
     try:
@@ -835,7 +877,8 @@ def main():
                                 duration_path=heartbeat_path().parent / "audio-seconds")
     except (OSError, ValueError, TypeError):
         status.configure(text="Not provisioned / 설정 필요")
-        target.configure(text="Installer must configure the API key\nAPI 키를 설정하세요")
+        korean.configure(text="API 키를 설정하세요")
+        english.configure(text="Installer must configure the API key")
     threads = []
     if pipeline:
         for fn in (pipeline.worker, lambda: capture(pipeline)):
@@ -864,30 +907,20 @@ def main():
             route, original, translated = samples[int((time.monotonic() - demo_started) / 6) % 2]
             status.configure(text="DEMO / 데모 · No microphone or API calls")
             direction.configure(text=route)
-            target.configure(text=translated)
-            source.configure(text=original)
+            show_pair(original, translated, route)
         if pipeline:
             if not all(t.is_alive() for t in threads):
                 root.destroy()  # unit restarts, no silent stalled worker
                 return
             state = pipeline.snapshot()
             status.configure(text=f"{state.status}   ·   {state.audio_minutes:.1f} min   ·   dropped {state.drops} · expired {state.expired} · failed {state.failed}")
-            direction.configure(text=state.direction)
-            if state.translation:
-                displayed = state.translation
-            elif state.source:
-                displayed = "…" if state.status.startswith("Translating") else "—"
-            elif state.status.startswith("Listening"):
-                displayed = "Listening for Korean or English\n한국어 또는 영어를 듣고 있습니다"
-            else:
-                displayed = "—"
-            # Simple adaptive wrapping for unusually long captions; no
-            # paging backlog or duplicate fragments.
-            size = max(16, min(height // 16, int(height // 16 * min(1.0, 180 / max(1, len(displayed))))))
-            target.configure(text=displayed, font=(family, size, "bold"))
-            source.configure(text=(f"#{state.source_seq}  " + state.source) if state.source else "")
-            if state.translation:
-                direction.configure(text=f"#{state.seq}  {state.direction}")
+            current = f"#{state.seq}  {state.direction}" if state.translation else ""
+            if state.language_note:
+                current += "  ·  " + state.language_note
+            if state.status.startswith("Translating"):
+                current += f"  ·  #{state.source_seq} pending"
+            direction.configure(text=current)
+            show_pair(state.paired_source, state.translation, state.direction)
         if time.monotonic() - last_heartbeat >= 2:
             heartbeat()
             last_heartbeat = time.monotonic()

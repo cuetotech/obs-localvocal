@@ -24,17 +24,25 @@ def main():
                 assert root.winfo_width() == root.winfo_screenwidth()
                 assert root.winfo_height() == root.winfo_screenheight()
                 assert "Noto Sans CJK KR" in font.families()
-                labels = [widget.cget("text") for widget in root.winfo_children()
-                          if isinstance(widget, tk.Label)]
+                def descendants(widget):
+                    for child in widget.winfo_children():
+                        yield child
+                        yield from descendants(child)
+                widgets = [w for w in descendants(root) if isinstance(w, tk.Label)]
+                labels = [w.cget("text") for w in widgets]
+                position = {w.cget("text"): w.winfo_rooty() for w in widgets}
+                assert position["한국어 · Korean"] < position["English · 영어"]
                 assert any("No microphone or API calls" in label for label in labels)
                 if index == 0:
                     assert "한국어 → EN" in labels
                     assert "Hello. We gathered together today." in labels
                     assert "안녕하세요. 오늘 함께 모였습니다." in labels
+                    assert position["안녕하세요. 오늘 함께 모였습니다."] < position["Hello. We gathered together today."]
                 else:
                     assert "EN → 한국어" in labels
                     assert "와 주셔서 감사합니다." in labels
                     assert "Thank you for coming." in labels
+                    assert position["와 주셔서 감사합니다."] < position["Thank you for coming."]
                 outcomes.append(index)
             except Exception as exc:
                 outcomes.append(exc)

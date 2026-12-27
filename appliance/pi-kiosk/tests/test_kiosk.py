@@ -303,6 +303,7 @@ class PipelineTests(unittest.TestCase):
             def translate(self, *_):
                 if self.n == 2:
                     assert pipe.snapshot().translation == "안녕하세요"
+                    assert pipe.snapshot().paired_source == "Hello 1"
                 return "en", ("안녕하세요" if self.n == 1 else "안녕")
         pipe.api = API()
         for _ in range(2):
@@ -310,8 +311,10 @@ class PipelineTests(unittest.TestCase):
             pipe.run_one(pipe.queue.get_nowait())
         self.assertEqual(pipe.snapshot().seq, 1)
         self.assertEqual(pipe.snapshot().source_seq, 2)
+        self.assertEqual(pipe.snapshot().paired_source, "Hello 1")
         self.now += 1.6
         self.assertEqual(pipe.snapshot().seq, 2)
+        self.assertEqual(pipe.snapshot().paired_source, "Hello 2")
         self.assertEqual(k.readable_dwell("x"*1000), 6)
         self.assertEqual(k.readable_dwell("x"), 1.5)
 
@@ -321,7 +324,7 @@ class PipelineTests(unittest.TestCase):
         self.pipe.stage(item, "translation")
         self.pipe.reset("network")
         with self.pipe.lock:
-            self.pipe.queue_caption(item, "안녕", "en")
+            self.pipe.queue_caption(item, "안녕", "EN → 한국어", "Hello")
         self.assertEqual(self.pipe.snapshot().seq, 0)
         self.assertEqual(len(self.pipe.receipts), 1)
 
@@ -349,7 +352,7 @@ class PipelineTests(unittest.TestCase):
             self.pipe.enqueue(VOICE)
             item = self.pipe.queue.get_nowait()
             self.pipe.stage(item, "translation")
-            self.pipe.queue_caption(item, "안녕하세요" * 20, "en")
+            self.pipe.queue_caption(item, "안녕하세요" * 20, "EN → 한국어", "Hello")
         self.assertEqual(self.pipe.snapshot().seq, 1)
         self.assertEqual([r.work.seq for r in self.pipe.ready], [3,4])
         self.assertEqual(self.pipe.drops, 1)
@@ -378,6 +381,31 @@ class PipelineTests(unittest.TestCase):
         self.assertLess(api.next_timeout, api.first_timeout)
         self.assertEqual(self.pipe.snapshot().translation, "")
         self.assertEqual(self.pipe.expired, 1)
+
+    def test_fixed_language_pair(self):
+        self.assertEqual(k.fixed_language_pair("안녕", "Hello", "한국어 → EN"), ("안녕", "Hello"))
+        self.assertEqual(k.fixed_language_pair("Hello", "안녕", "EN → 한국어"), ("안녕", "Hello"))
+        self.assertEqual(k.fixed_language_pair("ambiguous", "unknown", ""), ("—", "—"))
+
+    def test_mixed_and_unknown_preserve_pair(self):
+        self.pipe.api = k.OpenAI(Fake([
+            {"text":"Hello 안녕", "languages":[{"code":"en"}, {"code":"ko"}]},
+            reply("en","안녕하세요"),
+            {"text":"other", "languages":[{"code":"fr"}]},
+        ]), self.cfg)
+        for _ in range(2):
+            self.pipe.enqueue(VOICE)
+            self.pipe.run_one(self.pipe.queue.get_nowait())
+        state = self.pipe.snapshot()
+        self.assertIn("Mixed/uncertain", state.language_note)
+        self.assertIn("uncertain", state.status)
+        self.assertEqual(k.fixed_language_pair(state.paired_source, state.translation, state.direction),
+                         ("안녕하세요", "Hello 안녕"))
+        self.assertEqual(state.seq, 1)
+        self.now += self.cfg.max_age_s
+        state = self.pipe.snapshot()
+        self.assertEqual(state.paired_source, "")
+        self.assertEqual(state.translation, "")
 
     def test_settings_fail_closed(self):
         for kwargs in ({"queue_depth": 999}, {"rms_threshold": "450"},

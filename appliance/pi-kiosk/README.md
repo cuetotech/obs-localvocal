@@ -86,11 +86,9 @@ later if measured false activations justify the added dependency.
    to translate the current utterance only. Korean → English, English → Korean;
    mixed/uncertain detection chooses the predominant language of the current
    utterance when defensible. If neither can be identified, leave translation
-   blank rather than guessing. The source appears first, followed by the
-   translation. No word-by-word partial STT or direct live interpretation is
+   blank rather than guessing. Original and translation appear together only when a valid pair is ready. No word-by-word partial STT or direct live interpretation is
    claimed. Other approved model selection: `gpt-6.1-terra` (quality tradeoff).
-3. A Tk/X11 display (Noto Sans CJK KR) shows large translated words, smaller
-   original words, direction and status. Source and target IDs are separate; the previous valid target remains visible until a successor is ready or its hard speech-age deadline expires.
+3. A Tk/X11 display (Noto Sans CJK KR) uses fixed, equally sized language panes: Korean on top, English below, regardless of translation direction. Both panes show an atomic pair from a single sequence ID. While a new source is being translated the prior pair remains until a valid successor or its hard speech-age deadline; status identifies a pending sequence. Mixed or inferred source language is explicitly labeled when a dominant language is selected; unknown input never enters a language pane.
    No Chromium or window manager is needed. systemd starts a dedicated VT7
    X session; independent UI heartbeat watchdog exits on a stalled UI,
    causing systemd restart. If Xorg cannot establish DRM/logind access on the
@@ -113,7 +111,7 @@ The Pi is a client only. Network/ASR/translation throughput determines lag.
 Audio capture segments are typically capped at 4.5 s, then two sequential
 bounded requests (7 s each, total caption-age budget 15 s after estimated last voiced frame, not endpoint silence or queue insertion).
 Target p95 translated-display latency ≤8 s after utterance end; actual latency,
-drops and Korean accuracy are **not measured**. Tune segment size against
+drops and Korean accuracy are **not measured**. The pilot target is approximately 95–98% reconstruction of meeting speech/meaning from the chronological displayed captions, not a summary. Compare against a consented bilingual reference and score preserved meaning, missing utterances, names, numbers and negation. Dropped and expired segments count against end-to-end coverage. No raw meeting transcript is stored by default. Tune segment size against
 natural speech and measured provider performance rather than assuming instant
 translation. A smaller segment increases request rate and sentence splits.
 
@@ -156,7 +154,7 @@ Official references:
 ## Reliability / privacy
 
 The capture runs independently of network calls. Queue depth 2 drops old
-pending segments rather than showing stale translated captions. The direct API path stays serial. IDs increase at capture finalization and terminal receipts retain only bounded metadata; out-of-order, expired, duplicate and old-generation results cannot overwrite current captions. The latest source is independent of the last valid translation. A two-item ready buffer protects a 1.5–6 s dwell at 17 characters/second when freshness allows, drops the oldest waiting caption on overflow, and expires captions against the estimated last voiced frame. Long captions use smaller wrapped text. The screen shows aggregate dropped, expired and failed counts. Frame end is estimated from monotonic read time and buffered PCM length; actual acoustic/display timing still needs physical measurement. TCP orders bytes within a connection; application sequencing does not depend on completion order across separate HTTPS requests. Hard
+pending segments rather than showing stale translated captions. The direct API path stays serial. IDs increase at capture finalization and terminal receipts retain only bounded metadata; out-of-order, expired, duplicate and old-generation results cannot overwrite current captions. The latest pending source never appears alongside a prior translation. Both displayed language panes are replaced or expired together. A two-item ready buffer protects a 1.5–6 s dwell at 17 characters/second when freshness allows, drops the oldest waiting caption on overflow, and expires captions against the estimated last voiced frame. Long captions use smaller wrapped text. The screen shows aggregate dropped, expired and failed counts. Frame end is estimated from monotonic read time and buffered PCM length; actual acoustic/display timing still needs physical measurement. TCP orders bytes within a connection; application sequencing does not depend on completion order across separate HTTPS requests. Hard
 subprocess deadlines, no automatic resend of ambiguous uploads, bounded
 response parser, generation invalidation on outages, and exponential
 backoff (2–30 s) avoid reconnect floods and replay. Authentication/config
@@ -207,7 +205,7 @@ Required physical bench checks (not yet run):
    both directions, rapid language switching, code-switches, silence, music
    and background noise, proper names and numeric fidelity. Korean-speaking
    reviewer inspects a private bilingual test script; sample at least 20
-   segments/direction and record first-source/translation p50/p95, missed
+   segments/direction and record source-recognition/final-pair p50/p95, missed
    segments, false activation and approximate actual bill. No raw audio or
    transcript evidence goes in Git by default.
 4. Pull USB and restore; unplug network and restore; force app restart; ensure
@@ -255,7 +253,7 @@ The existing LocalVocal system remains untouched.
 - Capture only aggregate timing, error/drop and resource figures; no raw meeting
   audio or transcripts in Git or logs. Treat captions as an aid, not authoritative
   minutes; explain cloud audio processing to participants and obtain consent.
-- Record speech-end-to-readable-final p50/p95, source delay, queue drops,
+- Record speech-end-to-readable-final p50/p95, source-recognition delay, queue drops,
   names/numbers/negation comprehension, and actual cost. Keep the existing
   LocalVocal workflow as an optional latency reference, not a replacement gate.
 
