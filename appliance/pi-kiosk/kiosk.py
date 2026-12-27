@@ -93,11 +93,14 @@ class Segmenter:
         self.speech = 0
         self.quiet = 0
         self.onset = 0
+        self.last_voiced_at = None
 
-    def feed(self, frame):
+    def feed(self, frame, ended=None):
         if len(frame) != FRAME_BYTES:
             raise ValueError("wrong frame length")
         voiced = rms(frame) >= self.cfg.rms_threshold
+        if voiced:
+            self.last_voiced_at = time.monotonic() if ended is None else ended
         if not self.active:
             self.pre.append(frame)
             self.onset = self.onset + 1 if voiced else 0
@@ -115,8 +118,9 @@ class Segmenter:
             trim = max(0, self.quiet - 4)
             frames = self.active[:-trim] if trim else self.active
             data = b"".join(frames) if self.speech >= 8 else None
+            speech_end = self.last_voiced_at
             self.reset()
-            return data
+            return (data, speech_end) if data else None
         return None
 
 
@@ -368,7 +372,22 @@ class Display:
     seq: int = 0
     drops: int = 0
     audio_minutes: float = 0.0
-    caption_at: float = 0.0
+    source_seq: int = 0
+    source_until: float = 0.0
+    target_until: float = 0.0
+    expired: int = 0
+    failed: int = 0
+
+
+@dataclasses.dataclass(frozen=True)
+class ReadyCaption:
+    work: Work
+    translation: str
+    direction: str
+
+
+def readable_dwell(text):
+    return max(1.5, min(6.0, len(text) / 17.0))
 
 
 class Pipeline:
@@ -381,6 +400,15 @@ class Pipeline:
         self.context = SpeechContext(cfg.context_lines)
         self.generation = self.seq = self.drops = self.failures = 0
         self.allowed_at = 0.0
+        # Only metadata lives in this ledger. Active entries are bounded by
+        # capture queue + one serial worker + two ready captions.
+        self.pending = {}
+        self.receipts = deque(maxlen=64)
+        self.ready = deque()
+        self.expired = self.failed = 0
+        self.target_since = 0.0
+        self.target_dwell = 0.0
+        self.highest_started = 0
         self.duration_path = duration_path
         self.duration = 0.0
         if duration_path is not None and duration_path.exists():
@@ -402,25 +430,62 @@ class Pipeline:
             os.replace(temp, self.duration_path)
         self.duration = total
 
+    def terminal(self, work, outcome):
+        if self.pending.pop(work.seq, None) is None:
+            return
+        self.receipts.append((work.seq, work.generation, outcome))
+        if outcome == "expired":
+            self.expired += 1
+        elif outcome == "failed":
+            self.failed += 1
+        elif outcome == "skipped":
+            self.drops += 1
+
     def snapshot(self):
         with self.lock:
-            state = self.display
-            if state.source and self.clock() - state.caption_at > 18:
-                return dataclasses.replace(state, source="", translation="", direction="")
-            return state
+            now = self.clock()
+            if self.display.source and now >= self.display.source_until:
+                self.publish(source="")
+            if self.display.translation and now >= self.display.target_until:
+                self.publish(translation="", direction="")
+            while self.ready:
+                candidate = self.ready[0]
+                work = candidate.work
+                if not self.fresh(work):
+                    self.ready.popleft()
+                    self.terminal(work, "expired")
+                    continue
+                if work.seq <= self.display.seq:
+                    self.ready.popleft()
+                    self.terminal(work, "skipped")
+                    continue
+                # A newer ready caption must not expire waiting behind an
+                # old one. Otherwise protect readable dwell.
+                age = now - self.target_since
+                left = work.ended + self.cfg.max_age_s - now
+                hold = min(self.target_dwell, max(0.0, left - 0.25))
+                if self.display.translation and age < hold:
+                    break
+                self.ready.popleft()
+                self.target_since = now
+                self.target_dwell = readable_dwell(candidate.translation)
+                self.publish(translation=candidate.translation, direction=candidate.direction,
+                             seq=work.seq, target_until=work.ended + self.cfg.max_age_s)
+                self.terminal(work, "success")
+                break
+            self.publish()
+            return self.display
 
     def publish(self, **changes):
         with self.lock:
-            if "source" in changes:
-                changes["caption_at"] = self.clock()
             self.display = dataclasses.replace(self.display, **changes, drops=self.drops,
+                                               expired=self.expired, failed=self.failed,
                                                audio_minutes=self.duration / 60)
 
     def drain(self):
         while True:
             try:
-                self.queue.get_nowait()
-                self.drops += 1
+                self.terminal(self.queue.get_nowait(), "skipped")
             except queue.Empty:
                 return
 
@@ -428,33 +493,68 @@ class Pipeline:
         with self.lock:
             self.generation += 1
             self.drain()
+            while self.ready:
+                self.terminal(self.ready.popleft().work, "skipped")
+            # In-flight work is invalidated by generation; terminalize it
+            # immediately as well so no duplicate can settle twice.
+            for seq, (generation, ended, _) in list(self.pending.items()):
+                self.terminal(Work(seq, generation, ended, b""), "skipped")
             if backoff:
                 self.failures += 1
                 self.allowed_at = self.clock() + min(30, 2 ** min(self.failures, 5))
-            self.publish(status=status, source="", translation="", direction="")
+            self.publish(status=status, source="")
+            # Last valid translation remains until its existing expiry.
 
-    def enqueue(self, pcm):
+    def enqueue(self, pcm, ended=None, generation=None):
         with self.lock:
-            if self.clock() < self.allowed_at:
-                self.drops += 1
+            self.seq += 1
+            item = Work(self.seq, self.generation if generation is None else generation,
+                        self.clock() if ended is None else ended, pcm)
+            self.pending[item.seq] = (item.generation, item.ended, "queued")
+            if item.generation != self.generation or self.clock() < self.allowed_at:
+                self.terminal(item, "skipped")
+                self.publish()
+                return
+            if not self.fresh(item):
+                self.terminal(item, "expired")
                 self.publish()
                 return
             if self.budget_exhausted or self.duration >= self.cfg.max_audio_minutes_per_boot * 60:
+                self.terminal(item, "skipped")
                 self.publish(status="Audio limit reached / 사용 한도 도달")
                 return
-            self.seq += 1
-            item = Work(self.seq, self.generation, self.clock(), pcm)
             if self.queue.full():
                 try:
-                    self.queue.get_nowait()
-                    self.drops += 1
+                    self.terminal(self.queue.get_nowait(), "skipped")
                 except queue.Empty:
                     pass
             self.queue.put_nowait(item)
 
-    def fresh(self, work):
+    def fresh(self, work, phase=None):
+        entry = self.pending.get(work.seq)
         return (not self.stop.is_set() and work.generation == self.generation and
-                self.clock() - work.ended < self.cfg.max_age_s)
+                self.clock() - work.ended < self.cfg.max_age_s and
+                entry is not None and entry[:2] == (work.generation, work.ended) and
+                (phase is None or entry[2] == phase))
+
+    def expire(self, work):
+        self.terminal(work, "expired" if work.generation == self.generation else "skipped")
+        if work.generation == self.generation:
+            self.publish(status="Caption expired / 자막 지연")
+
+    def stage(self, work, phase):
+        self.pending[work.seq] = (work.generation, work.ended, phase)
+
+    def queue_caption(self, work, translation, direction):
+        # Serial inference only; explicit phase/ID guards also reject duplicate
+        # or delayed callbacks rather than relying on transport ordering.
+        if not self.fresh(work, "translation"):
+            return
+        if len(self.ready) >= 2:
+            self.terminal(self.ready.popleft().work, "skipped")
+        self.stage(work, "ready")
+        self.ready.append(ReadyCaption(dataclasses.replace(work, pcm=b""), translation, direction))
+        self.snapshot()
 
     def timeout(self, work):
         return max(0, min(self.cfg.request_timeout_s,
@@ -462,20 +562,29 @@ class Pipeline:
 
     def run_one(self, work):
         with self.lock:
-            if not self.fresh(work):
-                self.drops += 1
-                self.context.clear()
-                self.publish()
+            if work.seq <= self.highest_started or not self.fresh(work, "queued"):
+                if self.pending.get(work.seq, (None, None, None))[2] == "queued":
+                    self.context.clear()
+                    self.expire(work)
                 return
+            # FIFO is the normal path. If a predecessor was lost, wait only
+            # until its deadline (worker requeues the successor, see below).
+            if any(seq < work.seq and state[2] in ("queued", "asr", "translation")
+                   for seq, state in self.pending.items()):
+                return
+            self.highest_started = work.seq
+            self.stage(work, "asr")
             duration = len(work.pcm) / (2 * RATE)
             if self.duration + duration > self.cfg.max_audio_minutes_per_boot * 60:
                 self.budget_exhausted = True
+                self.terminal(work, "skipped")
                 self.reset("Audio limit reached / 사용 한도 도달")
                 return
             # Charge attempted upload, including uncertain request failures.
             try:
                 self.charge(duration)
             except OSError:
+                self.terminal(work, "failed")
                 self.allowed_at = float("inf")
                 self.blocked_reason = "Budget record unavailable / 사용량 확인 불가"
                 self.reset(self.blocked_reason)
@@ -484,34 +593,38 @@ class Pipeline:
         try:
             transcript = self.api.transcribe(work.pcm, self.timeout(work))
             with self.lock:
-                if not self.fresh(work):
+                if not self.fresh(work, "asr"):
                     self.context.clear()
-                    if work.generation == self.generation:
-                        self.publish(status="Caption expired / 자막 지연", source="", translation="", direction="")
+                    self.expire(work)
                     return
                 if not transcript.text:
+                    self.terminal(work, "skipped")
                     self.publish(status="Listening / 듣는 중")
                     return
+                self.stage(work, "translation")
                 self.publish(status="Translating / 번역 중", source=transcript.text,
-                             translation="", direction="", seq=work.seq)
+                             source_seq=work.seq, source_until=work.ended + self.cfg.max_age_s)
             source, translation = self.api.translate(transcript, self.context, self.timeout(work))
             with self.lock:
-                if not self.fresh(work):
+                if not self.fresh(work, "translation"):
                     self.context.clear()
-                    if work.generation == self.generation:
-                        self.publish(status="Caption expired / 자막 지연", source="", translation="", direction="")
+                    self.expire(work)
                     return
                 self.failures = 0
-                self.publish(status="Listening / 듣는 중" if translation else "Language uncertain / 언어 불확실",
-                             source=transcript.text, translation=translation,
-                             direction={"en": "EN → 한국어", "ko": "한국어 → EN"}.get(source, ""),
-                             seq=work.seq)
+                self.publish(status="Listening / 듣는 중" if translation else "Language uncertain / 언어 불확실")
+                if translation:
+                    self.queue_caption(work, translation,
+                                       {"en": "EN → 한국어", "ko": "한국어 → EN"}.get(source, ""))
+                else:
+                    self.terminal(work, "skipped")
+                    self.publish()
         except (APIError, OSError, UnicodeError) as exc:
             # Do not print exception body; implementation-defined safe class only.
             LOG.warning("Caption request failed: %s", type(exc).__name__)
             self.context.clear()
             with self.lock:
                 if work.generation == self.generation:
+                    self.terminal(work, "failed")
                     if isinstance(exc, APIRejected):
                         self.allowed_at = float("inf")
                         self.blocked_reason = "Check API key or model / API 설정 확인"
@@ -527,6 +640,21 @@ class Pipeline:
                 item = self.queue.get(timeout=0.25)
             except queue.Empty:
                 continue
+            # Normally FIFO. A missing earlier ID cannot block indefinitely.
+            # This branch never replays an upload; only queued, never-sent
+            # successors are deferred while the predecessor's deadline holds.
+            while not self.stop.is_set():
+                with self.lock:
+                    earlier = [(seq, state) for seq, state in self.pending.items()
+                               if seq < item.seq and state[2] in ("queued", "asr", "translation")]
+                    for seq, (gen, ended, _) in earlier:
+                        if self.clock() - ended >= self.cfg.max_age_s:
+                            self.terminal(Work(seq, gen, ended, b""), "expired")
+                    waiting = any(seq < item.seq and state[2] in ("queued", "asr", "translation")
+                                  for seq, state in self.pending.items())
+                    if not waiting or not self.fresh(item, "queued"):
+                        break
+                self.stop.wait(0.05)
             if item.generation != generation or item.seq != last_seq + 1:
                 self.context.clear()
             generation, last_seq = item.generation, item.seq
@@ -588,12 +716,16 @@ def capture(pipeline):
                     if generation != pipeline.generation:
                         seg.reset()
                         generation = pipeline.generation
-                    if pipeline.clock() < pipeline.allowed_at:
-                        seg.reset()
-                        continue
-                    pcm = seg.feed(frame)
-                    if pcm:
-                        pipeline.enqueue(pcm)
+                        buf.clear()
+                        break
+                    # Estimated frame end from monotonic read time and bytes
+                    # queued behind it; last voiced frame excludes endpoint
+                    # silence. ALSA hardware timestamp is not available here.
+                    frame_end = last - len(buf) / (2 * RATE)
+                    chunk = seg.feed(frame, frame_end)
+                    if chunk:
+                        pcm, speech_end = chunk
+                        pipeline.enqueue(pcm, speech_end, generation)
         except (OSError, subprocess.SubprocessError):
             if not pipeline.stop.is_set():
                 pipeline.reset("Connect USB microphone / USB 마이크 연결")
@@ -739,7 +871,7 @@ def main():
                 root.destroy()  # unit restarts, no silent stalled worker
                 return
             state = pipeline.snapshot()
-            status.configure(text=f"{state.status}   ·   {state.audio_minutes:.1f} min   ·   queue drops {state.drops}")
+            status.configure(text=f"{state.status}   ·   {state.audio_minutes:.1f} min   ·   dropped {state.drops} · expired {state.expired} · failed {state.failed}")
             direction.configure(text=state.direction)
             if state.translation:
                 displayed = state.translation
@@ -749,8 +881,13 @@ def main():
                 displayed = "Listening for Korean or English\n한국어 또는 영어를 듣고 있습니다"
             else:
                 displayed = "—"
-            target.configure(text=displayed)
-            source.configure(text=state.source)
+            # Simple adaptive wrapping for unusually long captions; no
+            # paging backlog or duplicate fragments.
+            size = max(16, min(height // 16, int(height // 16 * min(1.0, 180 / max(1, len(displayed))))))
+            target.configure(text=displayed, font=(family, size, "bold"))
+            source.configure(text=(f"#{state.source_seq}  " + state.source) if state.source else "")
+            if state.translation:
+                direction.configure(text=f"#{state.seq}  {state.direction}")
         if time.monotonic() - last_heartbeat >= 2:
             heartbeat()
             last_heartbeat = time.monotonic()

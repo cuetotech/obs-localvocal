@@ -90,7 +90,7 @@ later if measured false activations justify the added dependency.
    translation. No word-by-word partial STT or direct live interpretation is
    claimed. Other approved model selection: `gpt-6.1-terra` (quality tradeoff).
 3. A Tk/X11 display (Noto Sans CJK KR) shows large translated words, smaller
-   original words, direction and status. Captions expire after 18 s.
+   original words, direction and status. Source and target IDs are separate; the previous valid target remains visible until a successor is ready or its hard speech-age deadline expires.
    No Chromium or window manager is needed. systemd starts a dedicated VT7
    X session; independent UI heartbeat watchdog exits on a stalled UI,
    causing systemd restart. If Xorg cannot establish DRM/logind access on the
@@ -111,7 +111,7 @@ are unchanged.
 
 The Pi is a client only. Network/ASR/translation throughput determines lag.
 Audio capture segments are typically capped at 4.5 s, then two sequential
-bounded requests (7 s each, total caption-age budget 15 s after segment end).
+bounded requests (7 s each, total caption-age budget 15 s after estimated last voiced frame, not endpoint silence or queue insertion).
 Target p95 translated-display latency ≤8 s after utterance end; actual latency,
 drops and Korean accuracy are **not measured**. Tune segment size against
 natural speech and measured provider performance rather than assuming instant
@@ -156,12 +156,12 @@ Official references:
 ## Reliability / privacy
 
 The capture runs independently of network calls. Queue depth 2 drops old
-pending segments rather than showing stale translated captions. Hard
+pending segments rather than showing stale translated captions. The direct API path stays serial. IDs increase at capture finalization and terminal receipts retain only bounded metadata; out-of-order, expired, duplicate and old-generation results cannot overwrite current captions. The latest source is independent of the last valid translation. A two-item ready buffer protects a 1.5–6 s dwell at 17 characters/second when freshness allows, drops the oldest waiting caption on overflow, and expires captions against the estimated last voiced frame. Long captions use smaller wrapped text. The screen shows aggregate dropped, expired and failed counts. Frame end is estimated from monotonic read time and buffered PCM length; actual acoustic/display timing still needs physical measurement. TCP orders bytes within a connection; application sequencing does not depend on completion order across separate HTTPS requests. Hard
 subprocess deadlines, no automatic resend of ambiguous uploads, bounded
 response parser, generation invalidation on outages, and exponential
 backoff (2–30 s) avoid reconnect floods and replay. Authentication/config
 rejections stop further API submissions until a restart after operator
-correction. Audio disconnect clears the caption and periodically rediscovers
+correction. Audio disconnect invalidates queued/in-flight captions, preserves the last valid translation only until its existing deadline, and periodically rediscovers
 the USB device. Uncertain language and API loss show explicit status;
 there is no fake/offline transcription. Raw audio lives in memory/anonymous
 RAM file descriptors only, not temp WAV files; no transcripts written or
@@ -282,10 +282,7 @@ The existing LocalVocal system remains untouched.
   Compare it to direct API calls on identical inputs; adopt only if measured
   overhead and reliability are acceptable. Do not add a third inference call or
   arbitrary proxy. Fail closed on auth or budget exhaustion.
-- **Targeted latency/readability:** keep the last translated caption visible
-  until the next translation is ready; indicate dropped or late segments rather
-  than silently losing them. Instrument speech-end, segmentation, STT, translation
-  and display times. If the pilot shows bottlenecks, reuse HTTPS connections,
+- **Sequencing/readability (implemented, offline tested; physical qualification pending):** speech-end age bounds, ordered capture IDs, bounded metadata and ready buffers, preserved translation, readable dwell, and explicit loss counters. Measure actual speech-end, segmentation, STT, translation and display times in the physical pilot. If the pilot shows bottlenecks, reuse HTTPS connections,
   then overlap bounded STT/translation workers while preserving order. Use a short,
   faithful translation prompt; no reasoning pass. Defer streaming, trained VAD,
   sophisticated OBS caption layout and model experiments unless measurements
@@ -295,4 +292,4 @@ The existing LocalVocal system remains untouched.
 USB/HDMI/Wi-Fi recovery, useful intelligible translation in both directions,
 acceptable measured meeting latency and drop rate, successful branch promotion
 and automatic rollback, and provider secret rotation without accessing the Pi.
-Status: proposed future work only; no gateway, remote updater or CD deployed.
+Status: sequencing/pacing logic implemented and mock-tested; physical pilot and hardware latency unverified. No gateway, remote updater or CD deployed.
