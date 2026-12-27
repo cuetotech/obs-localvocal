@@ -28,3 +28,19 @@
 
 # Exclude CMake build number cache
 /cmake/.CMakeBuildNumber
+
+# Standalone appliance source only; never stage local config, keys or captures.
+!/appliance
+/appliance/*
+!/appliance/pi-kiosk
+/appliance/pi-kiosk/*
+!/appliance/pi-kiosk/README.md
+!/appliance/pi-kiosk/kiosk.py
+!/appliance/pi-kiosk/config.example.json
+!/appliance/pi-kiosk/install.sh
+!/appliance/pi-kiosk/launch.sh
+!/appliance/pi-kiosk/localvocal-kiosk.service
+!/appliance/pi-kiosk/tests
+/appliance/pi-kiosk/tests/*
+!/appliance/pi-kiosk/tests/test_kiosk.py
+!/appliance/pi-kiosk/tests/smoke_ui.py

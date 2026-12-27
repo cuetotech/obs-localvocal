@@ -1,0 +1,67 @@
+name: Pi bilingual kiosk qualification
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'appliance/pi-kiosk/**'
+      - '.github/workflows/pi-kiosk-ci.yml'
+  pull_request:
+    paths:
+      - 'appliance/pi-kiosk/**'
+      - '.github/workflows/pi-kiosk-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-kiosk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: appliance/pi-kiosk
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPATH: "."
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Confirm native architecture
+        run: |
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          /usr/bin/python3 --version
+      - name: Install offline test and kiosk dependency packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3 python3-tk xvfb xauth fonts-noto-cjk \
+            xserver-xorg xserver-xorg-core xserver-xorg-input-libinput \
+            xinit x11-xserver-utils alsa-utils curl ca-certificates libpam-systemd shellcheck
+      - name: Run deterministic mock and audio-fixture tests
+        run: |
+          /usr/bin/python3 -m unittest discover -s tests -v
+          /usr/bin/python3 -m json.tool config.example.json >/dev/null
+      - name: Validate service and installer without installing or starting a service
+        run: |
+          sh -n install.sh && sh -n launch.sh
+          shellcheck -s sh install.sh launch.sh
+          systemd-analyze verify --man=no localvocal-kiosk.service
+      - name: Fullscreen bilingual Xvfb smoke (no API calls)
+        run: |
+          timeout 25s xvfb-run -a -s "-screen 0 1280x720x24" /usr/bin/python3 tests/smoke_ui.py

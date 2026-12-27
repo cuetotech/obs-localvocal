@@ -1,0 +1,40 @@
+[Unit]
+Description=LocalVocal bilingual caption appliance
+After=network.target systemd-user-sessions.service
+Conflicts=getty@tty7.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=localvocal-kiosk
+Group=localvocal-kiosk
+SupplementaryGroups=audio video render tty
+PAMName=login
+Environment=HOME=/var/lib/localvocal-kiosk
+Environment=LANG=C.UTF-8
+Environment=PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/var/lib/localvocal-kiosk
+StateDirectory=localvocal-kiosk
+StateDirectoryMode=0700
+RuntimeDirectory=localvocal-kiosk
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+LoadCredential=openai_key:/etc/localvocal-kiosk/openai.key
+ExecStart=/usr/bin/startx /opt/localvocal-kiosk/launch.sh -- :0 vt7 -keeptty -nolisten tcp
+StandardInput=tty-force
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+Restart=always
+RestartSec=3
+TimeoutStartSec=30
+TimeoutStopSec=8
+KillMode=control-group
+UMask=0077
+ProtectSystem=full
+ProtectHome=true
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

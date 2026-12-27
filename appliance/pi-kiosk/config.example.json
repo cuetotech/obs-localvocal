@@ -1,0 +1,14 @@
+{
+  "demo_mode": true,
+  "device": "auto",
+  "rms_threshold": 450,
+  "end_silence_ms": 540,
+  "max_segment_ms": 4500,
+  "max_age_s": 15.0,
+  "queue_depth": 2,
+  "request_timeout_s": 7.0,
+  "max_audio_minutes_per_boot": 180,
+  "translation_model": "gpt-6-luna",
+  "context_lines": 2,
+  "terminology": "Church speech; preserve biblical names, quotations and meaning."
+}
