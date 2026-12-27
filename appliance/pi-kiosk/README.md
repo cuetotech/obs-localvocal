@@ -26,7 +26,7 @@ and bilingual audio quality are not yet qualified.
 
 From an authorized workstation, copy **this exact directory** from the approved
 candidate branch or reviewed patch onto the Pi. Do not copy the OBS build or
-a credential file into Git. The branch is not published by this staged work.
+a credential file into Git. The isolated candidate is published on `pi-kiosk`; do not merge it into the OBS branch for the auxiliary pilot.
 
 From your one-time SSH session:
 
@@ -188,7 +188,7 @@ without activating it, and renders both demo directions in Xvfb. It uses
 synthetic fixtures only, with no OpenAI credentials or requests. This tests
 Linux ARM64 portability, not Pi OS armhf, HDMI/DRM, USB/audio performance,
 or physical cold boot. Physical Pi tests remain required. GitHub Actions
-minutes may be billed on private repositories; CI is staged, not yet run.
+minutes may be billed on private repositories. The initial candidate's [x64 and ARM64 CI passed](https://github.com/cuetotech/obs-localvocal/actions/runs/52040120375); physical Pi verification remains pending.
 Existing OBS workflows were not changed (a PR to main may trigger them).
 
 Required physical bench checks (not yet run):
@@ -237,3 +237,62 @@ To stop spending, stop the service (hiding a display is not a billing control):
 retained original SD or previous approved appliance files/config. Revoke the
 dedicated API key if no longer used. Existing OBS installations and
 configurations are not touched by this appliance.
+
+## Future Work — auxiliary meeting aid
+
+**Scope (owner clarified December 26, 2026):** this appliance supplements the existing
+LocalVocal church/OBS workflow for meetings. It is not a replacement; prioritize
+understandable Korean ↔ English captions, low latency, low cost, and headless
+operation. Full production OBS fidelity or presentation parity is not required.
+The existing LocalVocal system remains untouched.
+
+### First meeting pilot (December 27)
+
+- Use the CI-qualified direct OpenAI path from the existing `pi-kiosk` branch.
+  Complete the local offline demo/cold-boot, USB capture, and short consented
+  bidirectional cloud checks before the meeting. Provision one restricted
+  project key locally for the pilot; the gateway is **not** a prerequisite.
+- Capture only aggregate timing, error/drop and resource figures; no raw meeting
+  audio or transcripts in Git or logs. Treat captions as an aid, not authoritative
+  minutes; explain cloud audio processing to participants and obtain consent.
+- Record speech-end-to-readable-final p50/p95, source delay, queue drops,
+  names/numbers/negation comprehension, and actual cost. Keep the existing
+  LocalVocal workflow as an optional latency reference, not a replacement gate.
+
+### Remote operation after the pilot
+
+- **GitHub CI/CD:** retain path-scoped x64/native ARM64 tests, and add a manually
+  approved deployment workflow for an immutable, tested branch commit. Package
+  a signed, versioned release manifest and artifact; require checksum/signature
+  verification on the Pi. No CI job or GitHub runner while captioning. Set short
+  retention and explicit spending controls; no unapproved billable hosting.
+- **Headless updating:** provision once; thereafter the Pi pulls approved releases
+  using a narrowly scoped device identity over HTTPS, without SSH, keyboard,
+  mouse, public inbound listener, or general shell. Install atomically alongside
+  the previous version and check application readiness; roll back automatically
+  if installation/health checks fail. Do not interrupt a meeting. Prove power-loss
+  recovery, failed update rollback and device-credential revocation on hardware.
+- **Provider independence and rotation:** evaluate a thin Cloudflare Worker
+  (free-tier target) offering a versioned stable caption API, with provider
+  credentials in protected GitHub environment secrets deployed into the gateway's
+  secret store, not bundled into the Pi. Restrict requests to captioning, enforce
+  audio/usage bounds and per-device limits, retain no speech/text logs. Update or
+  rotate the provider/model server-side without SSH or Pi software replacement;
+  ensure the Pi's own restricted device credential is revocable and rotatable.
+  Compare it to direct API calls on identical inputs; adopt only if measured
+  overhead and reliability are acceptable. Do not add a third inference call or
+  arbitrary proxy. Fail closed on auth or budget exhaustion.
+- **Targeted latency/readability:** keep the last translated caption visible
+  until the next translation is ready; indicate dropped or late segments rather
+  than silently losing them. Instrument speech-end, segmentation, STT, translation
+  and display times. If the pilot shows bottlenecks, reuse HTTPS connections,
+  then overlap bounded STT/translation workers while preserving order. Use a short,
+  faithful translation prompt; no reasoning pass. Defer streaming, trained VAD,
+  sophisticated OBS caption layout and model experiments unless measurements
+  demonstrate a need.
+
+**Acceptance for unattended operation:** two physical cold boots into the kiosk,
+USB/HDMI/Wi-Fi recovery, useful intelligible translation in both directions,
+acceptable measured meeting latency and drop rate, successful branch promotion
+and automatic rollback, and provider secret rotation without accessing the Pi.
+Status: proposed future work only; no gateway, remote updater or CD deployed.
